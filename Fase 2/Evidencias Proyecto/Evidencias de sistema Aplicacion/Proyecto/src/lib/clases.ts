@@ -101,3 +101,15 @@ export async function deleteClassesCascade(
     throw err;
   }
 }
+
+/**
+ * Sincroniza en segundo plano las clases que superaron los 5 min desde inicio/término.
+ * Actúa como respaldo de latencia cero junto al pg_cron de Supabase.
+ */
+export async function sincronizarClasesActivas(supabase: SupabaseClient): Promise<void> {
+  try {
+    await supabase.rpc("sincronizar_clases_activas");
+  } catch {
+    // Ignorar silenciosamente si el script SQL aún no se aplica en este entorno
+  }
+}

@@ -4,7 +4,7 @@ import { useState, useEffect } from "react";
 import Link from "next/link";
 import { supabase } from "@/lib/supabase";
 import toast from "react-hot-toast";
-import { consultarReporteMensual, exportAlumnosYPagosToExcel, exportFinanzasToExcel, exportHistorialPagosToExcel } from "@/lib/exportExcel";
+import { consultarReporteMensual, exportAlumnosYPagosToExcel, exportHorariosAlumnosToExcel } from "@/lib/exportExcel";
 import { isWebpayMethod } from "@/lib/webpay";
 
 interface UrgencyClass {
@@ -355,29 +355,15 @@ export default function AdminDashboardPage() {
     }
   };
 
-  const handleDescargarFinanzas = async () => {
+  const handleDescargarHorariosAlumnos = async () => {
     if (!supabase) return;
     try {
       setIsExporting(true);
-      const count = await exportFinanzasToExcel(supabase);
-      toast.success(`Reporte financiero mensual descargado (${count} registros).`);
+      const count = await exportHorariosAlumnosToExcel(supabase);
+      toast.success(`Horarios de alumnos descargados (${count} registros exportados).`);
     } catch (err) {
       console.error(err);
-      toast.error("Error al exportar reporte financiero.");
-    } finally {
-      setIsExporting(false);
-    }
-  };
-
-  const handleDescargarPagos = async () => {
-    if (!supabase) return;
-    try {
-      setIsExporting(true);
-      const count = await exportHistorialPagosToExcel(supabase);
-      toast.success(`Historial de pagos y transacciones descargado (${count} registros).`);
-    } catch (err) {
-      console.error(err);
-      toast.error("Error al exportar historial de pagos.");
+      toast.error("Error al exportar horarios de alumnos.");
     } finally {
       setIsExporting(false);
     }
@@ -776,25 +762,9 @@ export default function AdminDashboardPage() {
 
             <div className="mt-4 pt-3 border-t border-surface-container flex items-center justify-between flex-wrap gap-2">
               <span className="text-xs text-on-surface-variant">
-                Descarga los reportes en Excel (.csv UTF-8):
+                Descarga el reporte en Excel (.csv UTF-8):
               </span>
               <div className="flex items-center gap-3">
-                <button
-                  onClick={handleDescargarFinanzas}
-                  disabled={isExporting}
-                  className="text-xs font-bold text-primary hover:underline flex items-center gap-1"
-                >
-                  <span className="material-symbols-outlined text-[16px]">finance</span>
-                  Finanzas
-                </button>
-                <button
-                  onClick={handleDescargarPagos}
-                  disabled={isExporting}
-                  className="text-xs font-bold text-sky-600 hover:text-sky-500 flex items-center gap-1"
-                >
-                  <span className="material-symbols-outlined text-[16px]">receipt_long</span>
-                  Pagos & Webpay
-                </button>
                 <button
                   onClick={handleDescargarExcel}
                   disabled={isExporting}
@@ -813,10 +783,11 @@ export default function AdminDashboardPage() {
           <h3 className="font-title-sm font-bold text-on-surface-variant uppercase tracking-wider text-xs mb-3 px-1">
             Accesos Rápidos de Administración
           </h3>
-          <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-3">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <button
               onClick={handleDescargarExcel}
-              className="p-4 rounded-2xl glass-panel border border-surface-container hover:border-emerald-500/40 text-left transition-all active:scale-95 group flex items-start gap-3"
+              disabled={isExporting}
+              className="p-4 rounded-2xl glass-panel border border-surface-container hover:border-emerald-500/40 text-left transition-all active:scale-95 group flex items-start gap-3 disabled:opacity-50"
             >
               <div className="w-10 h-10 rounded-xl bg-emerald-500/10 text-emerald-500 flex items-center justify-center shrink-0 group-hover:scale-110 transition-transform">
                 <span className="material-symbols-outlined text-[22px]">table_view</span>
@@ -827,44 +798,19 @@ export default function AdminDashboardPage() {
               </div>
             </button>
 
-            <Link
-              href="/admin/alumnos"
-              className="p-4 rounded-2xl glass-panel border border-surface-container hover:border-primary/40 text-left transition-all active:scale-95 group flex items-start gap-3"
+            <button
+              onClick={handleDescargarHorariosAlumnos}
+              disabled={isExporting}
+              className="p-4 rounded-2xl glass-panel border border-surface-container hover:border-primary/40 text-left transition-all active:scale-95 group flex items-start gap-3 disabled:opacity-50"
             >
               <div className="w-10 h-10 rounded-xl bg-primary/10 text-primary flex items-center justify-center shrink-0 group-hover:scale-110 transition-transform">
-                <span className="material-symbols-outlined text-[22px]">badge</span>
+                <span className="material-symbols-outlined text-[22px]">schedule</span>
               </div>
               <div>
-                <div className="font-bold text-xs text-on-surface">Directorio Alumnos</div>
-                <p className="text-[11px] text-on-surface-variant mt-0.5">Matrículas e invitaciones</p>
+                <div className="font-bold text-xs text-on-surface">Horarios de Alumnos</div>
+                <p className="text-[11px] text-on-surface-variant mt-0.5">Descargar Excel de horarios</p>
               </div>
-            </Link>
-
-            <Link
-              href="/admin/planes"
-              className="p-4 rounded-2xl glass-panel border border-surface-container hover:border-secondary/40 text-left transition-all active:scale-95 group flex items-start gap-3"
-            >
-              <div className="w-10 h-10 rounded-xl bg-secondary/10 text-secondary flex items-center justify-center shrink-0 group-hover:scale-110 transition-transform">
-                <span className="material-symbols-outlined text-[22px]">loyalty</span>
-              </div>
-              <div>
-                <div className="font-bold text-xs text-on-surface">Planes & Tarifas</div>
-                <p className="text-[11px] text-on-surface-variant mt-0.5">Crear o ajustar precios</p>
-              </div>
-            </Link>
-
-            <Link
-              href="/admin/clases?tab=staff"
-              className="p-4 rounded-2xl glass-panel border border-surface-container hover:border-amber-500/40 text-left transition-all active:scale-95 group flex items-start gap-3"
-            >
-              <div className="w-10 h-10 rounded-xl bg-amber-500/10 text-amber-500 flex items-center justify-center shrink-0 group-hover:scale-110 transition-transform">
-                <span className="material-symbols-outlined text-[22px]">calendar_month</span>
-              </div>
-              <div>
-                <div className="font-bold text-xs text-on-surface">Agenda de Clases</div>
-                <p className="text-[11px] text-on-surface-variant mt-0.5">Horarios y asistencia QR</p>
-              </div>
-            </Link>
+            </button>
           </div>
         </section>
       </div>

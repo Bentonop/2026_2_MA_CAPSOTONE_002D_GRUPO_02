@@ -3,6 +3,7 @@
 import { useState, useEffect } from "react";
 import Link from "next/link";
 import { supabase } from "@/lib/supabase";
+import { sincronizarClasesActivas } from "@/lib/clases";
 import { crearPaseAlumno } from "@/lib/paseAlumno";
 import { QRCodeSVG } from "qrcode.react";
 import toast from "react-hot-toast";
@@ -33,6 +34,8 @@ export default function MisClasesPage() {
       setIsLoading(false);
       return;
     }
+
+    await sincronizarClasesActivas(supabase);
     
     const { data: subs } = await supabase
       .from("user_suscripciones")
@@ -121,12 +124,16 @@ export default function MisClasesPage() {
   const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate());
   const endOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 23, 59, 59, 999);
   
-  const pasadas = reservas.filter(r => new Date(r.clase.fecha_hora_fin) < startOfToday).reverse();
+  const esClasePasada = (r: any) =>
+    r.clase?.estado_clase === "finalizada" || new Date(r.clase.fecha_hora_fin) < startOfToday;
+
+  const pasadas = reservas.filter(esClasePasada).reverse();
   const hoy = reservas.filter(r => {
+    if (esClasePasada(r)) return false;
     const start = new Date(r.clase.fecha_hora_inicio);
     return start >= startOfToday && start <= endOfToday;
   });
-  const futuras = reservas.filter(r => new Date(r.clase.fecha_hora_inicio) > endOfToday);
+  const futuras = reservas.filter(r => !esClasePasada(r) && new Date(r.clase.fecha_hora_inicio) > endOfToday);
   
   let displayedReservas: any[] = [];
   if (activeTab === "pasadas") displayedReservas = pasadas;
@@ -216,6 +223,8 @@ export default function MisClasesPage() {
             
             const isToday = startDate.toDateString() === now.toDateString();
             const isPresente = cls.estado_reserva === "presente";
+            const isClaseFinalizada = cls.clase?.estado_clase === "finalizada" || endDate.getTime() + 5 * 60_000 <= now.getTime();
+            const isAusente = cls.estado_reserva === "ausente" || (!isPresente && isClaseFinalizada);
             
             const days = ["DOMINGO", "LUNES", "MARTES", "MIÉRCOLES", "JUEVES", "VIERNES", "SÁBADO"];
             const months = ["ENE", "FEB", "MAR", "ABR", "MAY", "JUN", "JUL", "AGO", "SEP", "OCT", "NOV", "DIC"];
@@ -250,6 +259,11 @@ export default function MisClasesPage() {
                       <span className="w-1.5 h-1.5 rounded-full bg-emerald-500"></span>
                       Presente
                     </span>
+                  ) : isAusente ? (
+                    <span className="px-2.5 py-1 bg-rose-500/10 text-rose-500 rounded-full font-label-md text-[11px] font-bold border border-rose-500/20 flex items-center gap-1">
+                      <span className="w-1.5 h-1.5 rounded-full bg-rose-500"></span>
+                      Ausente
+                    </span>
                   ) : (
                     <span className="px-2.5 py-1 bg-surface-container rounded-full font-label-md text-[11px] text-on-surface font-medium border border-surface-container-high">
                       Confirmada
@@ -272,7 +286,7 @@ export default function MisClasesPage() {
                 </div>
 
                 {/* Actions */}
-                {(isToday || activeTab === 'futuras') && (
+                {activeTab !== 'pasadas' && !isClaseFinalizada && (isToday || activeTab === 'futuras') && (
                   <div className="flex gap-2.5 p-space-md pt-0">
                     {isPresente ? (
                       <div className="flex-1 h-14 bg-emerald-500/10 border border-emerald-500/20 rounded-xl font-label-lg font-bold flex items-center justify-center gap-2 text-emerald-500">

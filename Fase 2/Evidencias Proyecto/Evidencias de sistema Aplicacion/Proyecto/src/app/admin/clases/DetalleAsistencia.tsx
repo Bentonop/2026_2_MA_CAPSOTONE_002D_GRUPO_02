@@ -58,10 +58,13 @@ export default function DetalleAsistencia({ sesion, onClose }: {
         const marcas = Array.isArray(reserva.asistencia) ? reserva.asistencia : [reserva.asistencia];
         const nombre = [perfil?.name, perfil?.last_name].filter(Boolean).join(" ").trim() ||
           `Alumno · reserva #${reserva.id_reserva}`;
-        const presente = reserva.estado_reserva === "presente" ||
-          marcas.some(marca => marca?.asistio || marca?.fecha_hora_ingreso);
+        const presente = reserva.estado_reserva !== "ausente" && (
+          reserva.estado_reserva === "presente" ||
+          marcas.some(marca => marca?.asistio || marca?.fecha_hora_ingreso)
+        );
         const cancelada = sesionCancelada || reserva.estado_reserva === "cancelada";
-        const estado = cancelada ? "Cancelada" : presente ? "Presente" : finalizada ? "Ausente" : "Pendiente";
+        const ausente = reserva.estado_reserva === "ausente";
+        const estado = cancelada ? "Cancelada" : presente ? "Presente" : (ausente || finalizada) ? "Ausente" : "Pendiente";
         return { id: reserva.id_reserva, nombre, estado };
       });
 

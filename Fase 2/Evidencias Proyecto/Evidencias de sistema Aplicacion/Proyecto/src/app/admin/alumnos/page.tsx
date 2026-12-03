@@ -4,7 +4,7 @@ import { useState, useEffect, useCallback } from "react";
 import { calcularVigenciaPlan } from "@/lib/vigenciaPlan";
 import { supabase } from "@/lib/supabase";
 import toast from "react-hot-toast";
-import { exportAlumnosYPagosToExcel } from "@/lib/exportExcel";
+import { exportClasesRegistradasToExcel } from "@/lib/exportExcel";
 import { isWebpayMethod } from "@/lib/webpay";
 
 interface Profile {
@@ -103,8 +103,8 @@ export default function AdminAlumnosPage() {
     if (!supabase) return;
     setIsExporting(true);
     try {
-      const count = await exportAlumnosYPagosToExcel(supabase);
-      toast.success(`Reporte detallado descargado (${count} registros exportados).`);
+      const count = await exportClasesRegistradasToExcel(supabase);
+      toast.success(`Reporte de clases registradas descargado (${count} clases exportadas).`);
     } catch (err: unknown) {
       console.error("Error al exportar Excel:", err);
       toast.error("No se pudo generar el archivo Excel. Intenta nuevamente.");
@@ -515,13 +515,13 @@ export default function AdminAlumnosPage() {
               <button
                 onClick={handleExportExcel}
                 disabled={isExporting}
-                title="Descargar reporte a Excel (.csv compatible con Microsoft Excel y Google Sheets)"
+                title="Descargar Excel con cada clase registrada, horarios y alumnos inscritos"
                 className="px-3.5 h-10 rounded-full border border-emerald-500/40 bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-500 flex items-center gap-1.5 shadow-sm active:scale-95 transition-all font-bold text-xs disabled:opacity-50"
               >
                 <span className={`material-symbols-outlined text-[18px] ${isExporting ? 'animate-spin' : ''}`}>
                   {isExporting ? 'refresh' : 'download'}
                 </span>
-                <span>{isExporting ? 'Generando...' : 'Descargar Excel'}</span>
+                <span>{isExporting ? 'Generando...' : 'Excel Clases'}</span>
               </button>
               <button 
                 onClick={() => setIsInviteModalOpen(true)}

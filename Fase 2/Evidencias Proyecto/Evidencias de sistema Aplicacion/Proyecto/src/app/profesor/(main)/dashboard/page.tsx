@@ -4,8 +4,10 @@ import { useState, useEffect, useMemo } from "react";
 import Link from "next/link";
 import { identidadDocente } from "@/lib/identidadDocente";
 import { supabase } from "@/lib/supabase";
+import { sincronizarClasesActivas } from "@/lib/clases";
+import { toLocalISOString } from "@/lib/utils";
 
-type ClassStatus = "scheduled" | "cancelled" | "substitution_requested";
+type ClassStatus = "scheduled" | "en_curso" | "finalizada" | "cancelled" | "substitution_requested";
 
 interface ClassSession {
   id: string;
@@ -60,11 +62,6 @@ export default function ProfesorDashboardPage() {
     fetchProfile();
   }, []);
 
-  function toLocalISOString(d: Date): string {
-    const pad = (n: number) => String(n).padStart(2, '0');
-    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
-  }
-
   useEffect(() => {
     async function fetchClasses() {
       setIsLoading(true);
@@ -80,6 +77,8 @@ export default function ProfesorDashboardPage() {
         const { data: { user: authUser } } = await supabase.auth.getUser();
         if (!authUser) return;
 
+        await sincronizarClasesActivas(supabase);
+
         const { data, error } = await supabase
           .from("clase")
           .select("*")
@@ -89,6 +88,13 @@ export default function ProfesorDashboardPage() {
           .order("fecha_hora_inicio", { ascending: true });
 
         if (error) throw error;
+
+        const mapClassStatus = (estado: string | null): ClassStatus => {
+          if (estado === "cancelada") return "cancelled";
+          if (estado === "finalizada") return "finalizada";
+          if (estado === "en_curso") return "en_curso";
+          return "scheduled";
+        };
 
         if (data && data.length > 0) {
           const mappedClasses: ClassSession[] = data.map((c: any) => {
@@ -106,7 +112,7 @@ export default function ProfesorDashboardPage() {
               enrolled: c.cupos_inscritos || 0,
               maxCapacity: c.cupo_maximo || 8,
               waitlist: 0,
-              status: c.estado_clase === 'cancelada' ? 'cancelled' : 'scheduled'
+              status: mapClassStatus(c.estado_clase)
             };
           });
           setClasses(mappedClasses);
@@ -138,7 +144,7 @@ export default function ProfesorDashboardPage() {
               enrolled: nextData.cupos_inscritos || 0,
               maxCapacity: nextData.cupo_maximo || 8,
               waitlist: 0,
-              status: nextData.estado_clase === 'cancelada' ? 'cancelled' : 'scheduled',
+              status: mapClassStatus(nextData.estado_clase),
               rawDate: start
           } as any);
         } else {
@@ -157,7 +163,7 @@ export default function ProfesorDashboardPage() {
   }, [selectedDate]);
 
   const totalEnrolled = classes.reduce((sum, cls) => sum + cls.enrolled, 0);
-  const scheduledClassesCount = classes.filter(c => c.status === "scheduled").length;
+  const scheduledClassesCount = classes.filter(c => c.status === "scheduled" || c.status === "en_curso").length;
 
   const showToast = (msg: string) => {
     setToastMessage(msg);
@@ -286,8 +292,13 @@ export default function ProfesorDashboardPage() {
               <div className="flex items-start justify-between gap-3">
                 <div className="flex flex-col">
                   <div className="flex items-center gap-2 mb-1">
-                    <span className={`px-2.5 py-0.5 rounded-full font-label-caps text-label-caps uppercase ${isFull ? 'bg-primary-fixed text-on-primary-fixed' : 'bg-primary text-on-primary'}`}>
-                      {cls.level}
+                    <span className={`px-2.5 py-0.5 rounded-full font-label-caps text-label-caps uppercase ${
+                      cls.status === 'en_curso' ? 'bg-emerald-500 text-white' :
+                      cls.status === 'finalizada' ? 'bg-surface-container-highest text-secondary' :
+                      cls.status === 'cancelled' ? 'bg-error text-on-error' :
+                      isFull ? 'bg-primary-fixed text-on-primary-fixed' : 'bg-primary text-on-primary'
+                    }`}>
+                      {cls.status === 'en_curso' ? 'En curso' : cls.status === 'finalizada' ? 'Finalizada' : cls.status === 'cancelled' ? 'Cancelada' : cls.level}
                     </span>
                     <span className="px-2 py-0.5 rounded-full bg-black/10 dark:bg-white/10 opacity-80 font-label-caps text-label-caps">{cls.duration} min</span>
                   </div>
@@ -338,16 +349,18 @@ export default function ProfesorDashboardPage() {
                       href={`/profesor/clase/${cls.id}`} 
                       className={`${isFull ? 'flex-1 h-11' : 'w-full h-12'} premium-btn flex items-center justify-center gap-2`}
                     >
-                      <span className="material-symbols-outlined text-[20px]">qr_code_scanner</span>
-                      {isFull ? 'Pase QR' : 'Pase de Lista & Escanear QR'}
+                      <span className="material-symbols-outlined text-[20px]">{cls.status === 'finalizada' ? 'edit_note' : 'qr_code_scanner'}</span>
+                      {cls.status === 'finalizada' ? 'Ver Asistencia / Corregir' : isFull ? 'Pase QR' : 'Pase de Lista & Escanear QR'}
                     </Link>
-                    <button 
-                      className={`${isFull ? 'px-3 h-11' : 'w-full h-10'} rounded-xl bg-black/5 dark:bg-white/5 opacity-80 font-label-md text-label-md font-semibold flex items-center justify-center gap-1.5 active:bg-black/10 transition-colors`}
-                      onClick={() => handleOpenCancelModal(cls.id)}
-                    >
-                      <span className="material-symbols-outlined text-[18px]">{isFull ? 'tune' : 'event_busy'}</span>
-                      {isFull ? 'Aviso / Cancelar' : 'Cancelar o Solicitar Suplente'}
-                    </button>
+                    {cls.status !== 'finalizada' && cls.status !== 'cancelled' && (
+                      <button 
+                        className={`${isFull ? 'px-3 h-11' : 'w-full h-10'} rounded-xl bg-black/5 dark:bg-white/5 opacity-80 font-label-md text-label-md font-semibold flex items-center justify-center gap-1.5 active:bg-black/10 transition-colors`}
+                        onClick={() => handleOpenCancelModal(cls.id)}
+                      >
+                        <span className="material-symbols-outlined text-[18px]">{isFull ? 'tune' : 'event_busy'}</span>
+                        {isFull ? 'Aviso / Cancelar' : 'Cancelar o Solicitar Suplente'}
+                      </button>
+                    )}
                   </div>
                 </>
               )}

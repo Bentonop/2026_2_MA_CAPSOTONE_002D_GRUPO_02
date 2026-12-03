@@ -4,6 +4,7 @@ import { useState, useEffect } from "react";
 import Link from "next/link";
 import { identidadDocente, nombreDocenteRegistrado } from "@/lib/identidadDocente";
 import { supabase } from "@/lib/supabase";
+import { toLocalISOString } from "@/lib/utils";
 import toast from "react-hot-toast";
 
 export default function PerfilProfesorPage() {
@@ -56,8 +57,8 @@ export default function PerfilProfesorPage() {
           .select("id_clase", { count: "exact", head: true })
           .eq("id_profesor", user.id)
           .neq("estado_clase", "cancelada")
-          .gte("fecha_hora_inicio", monthStart.toISOString())
-          .lt("fecha_hora_inicio", nextMonth.toISOString());
+          .gte("fecha_hora_inicio", toLocalISOString(monthStart))
+          .lt("fecha_hora_inicio", toLocalISOString(nextMonth));
         if (!countError) setMonthlyClassCount(count);
 
         // Fetch their classes
@@ -65,7 +66,7 @@ export default function PerfilProfesorPage() {
           .from("clase")
           .select("*")
           .eq("id_profesor", user.id)
-          .gte("fecha_hora_inicio", new Date().toISOString())
+          .gte("fecha_hora_inicio", toLocalISOString(new Date()))
           .order("fecha_hora_inicio", { ascending: true });
           
         if (susClases) setClases(susClases);

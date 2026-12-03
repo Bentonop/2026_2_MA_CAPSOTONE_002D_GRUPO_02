@@ -1,5 +1,6 @@
 import { SupabaseClient } from "@supabase/supabase-js";
 import { isWebpayMethod } from "@/lib/webpay";
+import { identidadDocente } from "@/lib/identidadDocente";
 
 /**
  * Utilidades para exportación de datos a hojas de cálculo compatibles con Microsoft Excel y Google Sheets.
@@ -549,4 +550,345 @@ export async function exportFinanzasToExcel(supabase: SupabaseClient): Promise<n
   );
 
   return meses.length;
+}
+
+interface ProfesorClaseRelation {
+  name?: string | null;
+  last_name?: string | null;
+  correo?: string | null;
+}
+
+interface AlumnoClaseRelation {
+  name?: string | null;
+  last_name?: string | null;
+  rut?: string | null;
+}
+
+interface ClaseRegistradaRow {
+  id_clase: number;
+  nombre_clase?: string | null;
+  fecha_hora_inicio?: string | null;
+  fecha_hora_fin?: string | null;
+  sala?: string | null;
+  cupo_maximo?: number | null;
+  cupos_inscritos?: number | null;
+  estado_clase?: string | null;
+  descripcion?: string | null;
+  profiles?: ProfesorClaseRelation | ProfesorClaseRelation[] | null;
+}
+
+interface ReservaPorClaseRow {
+  id_reserva: number;
+  id_clase: number;
+  estado_reserva?: string | null;
+  profiles?: AlumnoClaseRelation | AlumnoClaseRelation[] | null;
+}
+
+const CLASES_REGISTRADAS_HEADERS = [
+  "ID Clase",
+  "Disciplina / Clase",
+  "Día",
+  "Fecha",
+  "Hora Inicio",
+  "Hora Término",
+  "Duración (min)",
+  "Sala",
+  "Profesor",
+  "Estado Clase",
+  "Cupos Inscritos",
+  "Cupo Máximo",
+  "Cupos Disponibles",
+  "Presentes",
+  "Alumnos Inscritos",
+  "Reservas Canceladas",
+  "Observación"
+];
+
+function formatCapitalized(text: string | null | undefined, fallback: string): string {
+  if (!text) return fallback;
+  return text.charAt(0).toUpperCase() + text.slice(1).replace(/_/g, " ");
+}
+
+function formatClaseHorario(clase: {
+  fecha_hora_inicio?: string | null;
+  fecha_hora_fin?: string | null;
+  profiles?: ProfesorClaseRelation | ProfesorClaseRelation[] | null;
+}) {
+  const startDate = clase.fecha_hora_inicio ? new Date(clase.fecha_hora_inicio) : null;
+  const endDate = clase.fecha_hora_fin ? new Date(clase.fecha_hora_fin) : null;
+
+  const validStart = startDate && !Number.isNaN(startDate.getTime()) ? startDate : null;
+  const validEnd = endDate && !Number.isNaN(endDate.getTime()) ? endDate : null;
+
+  const diaSemana = validStart
+    ? formatCapitalized(validStart.toLocaleDateString("es-CL", { weekday: "long" }), "-")
+    : "-";
+  const fechaClase = validStart
+    ? validStart.toLocaleDateString("es-CL", { day: "2-digit", month: "2-digit", year: "numeric" })
+    : "-";
+  const horaInicio = validStart
+    ? `${String(validStart.getHours()).padStart(2, "0")}:${String(validStart.getMinutes()).padStart(2, "0")}`
+    : "-";
+  const horaFin = validEnd
+    ? `${String(validEnd.getHours()).padStart(2, "0")}:${String(validEnd.getMinutes()).padStart(2, "0")}`
+    : "-";
+  const duracionMin = validStart && validEnd
+    ? Math.max(0, Math.round((validEnd.getTime() - validStart.getTime()) / 60000))
+    : 0;
+
+  const profRel = Array.isArray(clase.profiles) ? (clase.profiles[0] ?? null) : (clase.profiles ?? null);
+  const profesor = profRel ? identidadDocente(profRel).nombre : "Sin profesor";
+
+  return { diaSemana, fechaClase, horaInicio, horaFin, duracionMin, profesor };
+}
+
+/**
+ * Exporta el detalle de cada clase registrada en el sistema (una fila por clase con horario, profesor, cupos y alumnos inscritos)
+ */
+export async function exportClasesRegistradasToExcel(supabase: SupabaseClient): Promise<number> {
+  const fecha = new Date().toISOString().slice(0, 10);
+
+  const { data: clasesData, error: clasesErr } = await supabase
+    .from("clase")
+    .select(`
+      id_clase,
+      nombre_clase,
+      fecha_hora_inicio,
+      fecha_hora_fin,
+      sala,
+      cupo_maximo,
+      cupos_inscritos,
+      estado_clase,
+      descripcion,
+      profiles:id_profesor (name, last_name, correo)
+    `)
+    .order("fecha_hora_inicio", { ascending: false });
+
+  if (clasesErr) throw clasesErr;
+
+  const clasesList = (clasesData || []) as ClaseRegistradaRow[];
+  if (clasesList.length === 0) {
+    downloadCsv(`Clases_Registradas_${fecha}.csv`, CLASES_REGISTRADAS_HEADERS, []);
+    return 0;
+  }
+
+  const claseIds = clasesList.map((c) => c.id_clase);
+
+  const { data: reservasData, error: reservasErr } = await supabase
+    .from("reserva")
+    .select(`
+      id_reserva,
+      id_clase,
+      estado_reserva,
+      profiles:id_usuario (name, last_name, rut)
+    `)
+    .in("id_clase", claseIds);
+
+  if (reservasErr) throw reservasErr;
+
+  const reservasByClase = new Map<number, ReservaPorClaseRow[]>();
+  ((reservasData || []) as ReservaPorClaseRow[]).forEach((r) => {
+    if (!reservasByClase.has(r.id_clase)) {
+      reservasByClase.set(r.id_clase, []);
+    }
+    reservasByClase.get(r.id_clase)!.push(r);
+  });
+
+  const rows: (string | number | null | undefined)[][] = clasesList.map((clase) => {
+    const { diaSemana, fechaClase, horaInicio, horaFin, duracionMin, profesor } = formatClaseHorario(clase);
+
+    const reservasClase = reservasByClase.get(clase.id_clase) || [];
+    const reservasActivas = reservasClase.filter((r) => r.estado_reserva !== "cancelada");
+    const reservasCanceladas = reservasClase.filter((r) => r.estado_reserva === "cancelada").length;
+    const presentesCount = reservasActivas.filter((r) => r.estado_reserva === "presente").length;
+
+    const cupoMaximo = clase.cupo_maximo ?? 8;
+    const cuposInscritos = reservasActivas.length > 0 ? reservasActivas.length : (clase.cupos_inscritos ?? 0);
+    const cuposDisponibles = Math.max(0, cupoMaximo - cuposInscritos);
+
+    const alumnosTexto = reservasActivas.length > 0
+      ? reservasActivas
+          .map((r) => {
+            const alumnoRel = Array.isArray(r.profiles) ? (r.profiles[0] ?? null) : (r.profiles ?? null);
+            const nombreCompleto = [alumnoRel?.name, alumnoRel?.last_name].filter(Boolean).join(" ").trim() || `Reserva #${r.id_reserva}`;
+            const estadoRes = formatCapitalized(r.estado_reserva, "Confirmada");
+            return `${nombreCompleto} (${estadoRes})`;
+          })
+          .join(", ")
+      : "Sin alumnos inscritos";
+
+    return [
+      clase.id_clase,
+      clase.nombre_clase || "Clase sin nombre",
+      diaSemana,
+      fechaClase,
+      horaInicio,
+      horaFin,
+      duracionMin,
+      clase.sala || "Sala Principal",
+      profesor,
+      formatCapitalized(clase.estado_clase, "Programada"),
+      cuposInscritos,
+      cupoMaximo,
+      cuposDisponibles,
+      presentesCount,
+      alumnosTexto,
+      reservasCanceladas,
+      clase.descripcion || ""
+    ];
+  });
+
+  downloadCsv(`Clases_Registradas_${fecha}.csv`, CLASES_REGISTRADAS_HEADERS, rows);
+  return rows.length;
+}
+
+interface ReservaHorarioAlumnoRow {
+  id_reserva: number;
+  id_usuario?: string | null;
+  estado_reserva?: string | null;
+  fecha_operacion?: string | null;
+  clase?: ClaseRegistradaRow | ClaseRegistradaRow[] | null;
+}
+
+const HORARIOS_ALUMNOS_HEADERS = [
+  "RUT",
+  "Nombres",
+  "Apellidos",
+  "Correo Electrónico",
+  "Teléfono",
+  "Disciplina / Clase",
+  "Día",
+  "Fecha Clase",
+  "Hora Inicio",
+  "Hora Término",
+  "Duración (min)",
+  "Sala",
+  "Profesor",
+  "Estado Clase",
+  "Estado Reserva",
+  "Fecha de Reserva"
+];
+
+/**
+ * Exporta los horarios y clases agendadas por cada alumno a Excel
+ */
+export async function exportHorariosAlumnosToExcel(supabase: SupabaseClient): Promise<number> {
+  const fecha = new Date().toISOString().slice(0, 10);
+
+  const { data: alumnos, error: alumnosErr } = await supabase
+    .from("profiles")
+    .select("*")
+    .eq("role", "alumno")
+    .order("name", { ascending: true })
+    .order("last_name", { ascending: true });
+
+  if (alumnosErr) throw alumnosErr;
+
+  const alumnosList = (alumnos || []) as ProfileResumen[];
+  if (alumnosList.length === 0) {
+    downloadCsv(`Horarios_Alumnos_${fecha}.csv`, HORARIOS_ALUMNOS_HEADERS, []);
+    return 0;
+  }
+
+  const userIds = alumnosList.map((a) => a.id);
+
+  const { data: reservasData, error: reservasErr } = await supabase
+    .from("reserva")
+    .select(`
+      id_reserva,
+      id_usuario,
+      estado_reserva,
+      fecha_operacion,
+      clase (
+        id_clase,
+        nombre_clase,
+        fecha_hora_inicio,
+        fecha_hora_fin,
+        sala,
+        estado_clase,
+        profiles:id_profesor (name, last_name, correo)
+      )
+    `)
+    .in("id_usuario", userIds)
+    .order("fecha_operacion", { ascending: false });
+
+  if (reservasErr) throw reservasErr;
+
+  const reservasByAlumno = new Map<string, { reserva: ReservaHorarioAlumnoRow; clase: ClaseRegistradaRow }[]>();
+
+  ((reservasData || []) as ReservaHorarioAlumnoRow[]).forEach((res) => {
+    if (!res.id_usuario) return;
+    const claseObj = Array.isArray(res.clase) ? (res.clase[0] ?? null) : (res.clase ?? null);
+    if (!claseObj) return;
+    if (!reservasByAlumno.has(res.id_usuario)) {
+      reservasByAlumno.set(res.id_usuario, []);
+    }
+    reservasByAlumno.get(res.id_usuario)!.push({ reserva: res, clase: claseObj });
+  });
+
+  const rows: (string | number | null | undefined)[][] = [];
+
+  alumnosList.forEach((alumno) => {
+    const rut = alumno.rut || "No registrado";
+    const nombres = alumno.name || "Sin nombre";
+    const apellidos = alumno.last_name || "";
+    const correo = alumno.correo || "Sin correo";
+    const telefono = alumno.phone || "No registrado";
+
+    const clasesAlumno = reservasByAlumno.get(alumno.id) || [];
+
+    if (clasesAlumno.length === 0) {
+      rows.push([
+        rut,
+        nombres,
+        apellidos,
+        correo,
+        telefono,
+        "Sin clases agendadas",
+        "-",
+        "-",
+        "-",
+        "-",
+        0,
+        "-",
+        "-",
+        "-",
+        "Sin reservas",
+        "-"
+      ]);
+      return;
+    }
+
+    clasesAlumno.sort((a, b) => {
+      const timeA = a.clase.fecha_hora_inicio ? Date.parse(a.clase.fecha_hora_inicio) : 0;
+      const timeB = b.clase.fecha_hora_inicio ? Date.parse(b.clase.fecha_hora_inicio) : 0;
+      return timeB - timeA;
+    });
+
+    clasesAlumno.forEach(({ reserva, clase }) => {
+      const { diaSemana, fechaClase, horaInicio, horaFin, duracionMin, profesor } = formatClaseHorario(clase);
+
+      rows.push([
+        rut,
+        nombres,
+        apellidos,
+        correo,
+        telefono,
+        clase.nombre_clase || "Clase sin nombre",
+        diaSemana,
+        fechaClase,
+        horaInicio,
+        horaFin,
+        duracionMin,
+        clase.sala || "Sala Principal",
+        profesor,
+        formatCapitalized(clase.estado_clase, "Programada"),
+        formatCapitalized(reserva.estado_reserva, "Confirmada"),
+        formatDateCL(reserva.fecha_operacion, true)
+      ]);
+    });
+  });
+
+  downloadCsv(`Horarios_Alumnos_${fecha}.csv`, HORARIOS_ALUMNOS_HEADERS, rows);
+  return rows.length;
 }
