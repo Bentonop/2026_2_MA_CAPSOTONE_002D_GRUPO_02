@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useState, useEffect } from "react";
 import { calcularVigenciaPlan } from "@/lib/vigenciaPlan";
 import { supabase } from "@/lib/supabase";
+import { isWebpayMethod } from "@/lib/webpay";
 import toast from "react-hot-toast";
 
 function formatPlanDate(value: string | null, fallback: string) {
@@ -80,29 +81,49 @@ export default function AlumnoPerfilPage() {
     let active = true;
 
     async function loadPlans() {
-      const { data, error } = await supabase
-        .from("user_suscripciones")
-        .select("id, estado, fecha_inicio, fecha_fin, creditos_restantes, planes(nombre_plan, duracion_dias)")
-        .eq("user_id", profileId)
-        .order("created_at", { ascending: false });
+      const [{ data, error }, { data: pagosData }] = await Promise.all([
+        supabase
+          .from("user_suscripciones")
+          .select("id, estado, fecha_inicio, fecha_fin, creditos_restantes, planes(nombre_plan, duracion_dias)")
+          .eq("user_id", profileId)
+          .order("created_at", { ascending: false }),
+        supabase
+          .from("user_pagos")
+          .select("suscripcion_id, metodo_pago, estado")
+          .eq("user_id", profileId),
+      ]);
       if (!active) return;
       setNow(Date.now());
       if (error) {
         setPlanStatus("error");
         return;
       }
-      setPlanes((data ?? []).map(subscription => {
-        const plan = Array.isArray(subscription.planes) ? subscription.planes[0] : subscription.planes;
-        return {
-          id: subscription.id,
-          nombre: plan?.nombre_plan ?? "Plan",
-          estado: subscription.estado,
-          inicio: subscription.fecha_inicio,
-          fin: subscription.fecha_fin,
-          duracion: plan?.duracion_dias ?? null,
-          creditos: subscription.creditos_restantes,
-        };
-      }));
+      const pagosBySub = new Map(
+        (pagosData ?? []).map(p => [p.suscripcion_id, p])
+      );
+      setPlanes(
+        (data ?? [])
+          .filter(subscription => {
+            if (subscription.estado === "cancelada") return false;
+            const pago = pagosBySub.get(subscription.id);
+            if (pago && isWebpayMethod(pago.metodo_pago) && pago.estado !== "aprobado") {
+              return false;
+            }
+            return true;
+          })
+          .map(subscription => {
+            const plan = Array.isArray(subscription.planes) ? subscription.planes[0] : subscription.planes;
+            return {
+              id: subscription.id,
+              nombre: plan?.nombre_plan ?? "Plan",
+              estado: subscription.estado,
+              inicio: subscription.fecha_inicio,
+              fin: subscription.fecha_fin,
+              duracion: plan?.duracion_dias ?? null,
+              creditos: subscription.creditos_restantes,
+            };
+          })
+      );
       setPlanStatus("ready");
     }
 
@@ -194,24 +215,28 @@ export default function AlumnoPerfilPage() {
               <p role="alert">No se pudieron consultar tus planes.</p>
             ) : (
               <>
-                <p className="mt-2 font-bold">{vigentes.length ? "Tienes un plan activo" : "Sin plan activo"}</p>
+                <p className="mt-2 font-bold">
+                  {vigentes.length === 0
+                    ? "Sin plan activo"
+                    : vigentes.length === 1
+                      ? "Tienes un plan activo"
+                      : `Tienes ${vigentes.length} planes activos`}
+                </p>
                 <p className="text-secondary">{creditosDisponibles} créditos disponibles</p>
-                {planesConVigencia.length > 0 && (
+                {vigentes.length > 0 && (
                   <ul className="mt-4 space-y-3">
-                    {planesConVigencia.map(plan => (
+                    {vigentes.map(plan => (
                       <li key={plan.id} className="rounded-xl border border-surface-container p-3">
                         <p className="font-bold">{plan.nombre}</p>
                         <p className="text-sm text-secondary">
-                          {plan.estado === "activa" ? "Activo" : plan.estado === "vencida" ? "Vencido" : plan.estado === "pendiente" ? "Pendiente de aprobación" : plan.estado === "sin_vigencia" ? "Vigencia sin confirmar" : "Cancelado"}
+                          Activo
                           {plan.duracion !== null && ` · ${plan.duracion} ${plan.duracion === 1 ? "día" : "días"}`}
                         </p>
-                        {["activa", "vencida"].includes(plan.estado) && (
-                          <dl className="mt-2 grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-sm">
-                            <dt>Activado</dt><dd>{formatPlanDate(plan.inicio, "Sin fecha registrada")}</dd>
-                            <dt>{plan.estado === "vencida" ? "Venció" : "Vence"}</dt><dd>{formatPlanDate(plan.fin, "Sin fecha registrada")}</dd>
-                            {plan.estado === "activa" && <><dt>Créditos disponibles</dt><dd>{plan.creditos}</dd></>}
-                          </dl>
-                        )}
+                        <dl className="mt-2 grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-sm">
+                          <dt>Activado</dt><dd>{formatPlanDate(plan.inicio, "Sin fecha registrada")}</dd>
+                          <dt>Vence</dt><dd>{formatPlanDate(plan.fin, "Sin fecha registrada")}</dd>
+                          <dt>Créditos disponibles</dt><dd>{plan.creditos}</dd>
+                        </dl>
                       </li>
                     ))}
                   </ul>

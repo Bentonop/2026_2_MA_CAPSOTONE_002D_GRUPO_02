@@ -110,7 +110,7 @@ export default function AdminPlanesPage() {
               if (!supabase) return;
               try {
                 const count = await exportAlumnosYPagosToExcel(supabase);
-                toast.success(`Reporte de alumnos y planes descargado (${count} alumnos).`);
+                toast.success(`Reporte de alumnos y planes descargado (${count} registros exportados).`);
               } catch (err) {
                 console.error(err);
                 toast.error("Error al exportar reporte Excel");

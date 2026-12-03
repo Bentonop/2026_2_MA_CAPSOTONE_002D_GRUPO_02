@@ -55,6 +55,19 @@ export function getWebpayConfig() {
 }
 
 /**
+ * Indica si el método de pago corresponde a Webpay / Transbank
+ */
+export function isWebpayMethod(metodoPago: string | null | undefined): boolean {
+  if (!metodoPago) return false;
+  const normalized = metodoPago.toLowerCase();
+  return (
+    normalized.includes("webpay") ||
+    normalized.includes("transbank") ||
+    normalized.includes("integrado")
+  );
+}
+
+/**
  * Traduce el código de tipo de pago de Webpay a un texto descriptivo amigable
  */
 export function getPaymentTypeDescription(code?: string): string {

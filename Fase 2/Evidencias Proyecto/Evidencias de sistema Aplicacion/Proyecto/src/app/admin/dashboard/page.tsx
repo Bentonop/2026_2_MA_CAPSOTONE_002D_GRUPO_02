@@ -5,6 +5,7 @@ import Link from "next/link";
 import { supabase } from "@/lib/supabase";
 import toast from "react-hot-toast";
 import { consultarReporteMensual, exportAlumnosYPagosToExcel, exportFinanzasToExcel, exportHistorialPagosToExcel } from "@/lib/exportExcel";
+import { isWebpayMethod } from "@/lib/webpay";
 
 interface UrgencyClass {
   id: string;
@@ -236,7 +237,7 @@ export default function AdminDashboardPage() {
           if (esMesActual && totalAprobadoMes === 0) {
             totalAprobadoMes += montoNum;
           }
-        } else if (p.estado === "pendiente") {
+        } else if (p.estado === "pendiente" && !isWebpayMethod(p.metodo_pago)) {
           totalPendiente += montoNum;
           countPendientes++;
         }
@@ -272,9 +273,9 @@ export default function AdminDashboardPage() {
 
         const uniqueActiveUsers = new Set(activeSubs.map(s => s.user_id)).size;
 
-        // Distribución de Planes
+        // Distribución de Planes activos (excluye intentos pendientes/cancelados de Webpay)
         const planCounts: Record<string, { count: number; precio: number }> = {};
-        (subsData || []).forEach(s => {
+        activeSubs.forEach(s => {
           const pName = (s as any)?.planes?.nombre_plan || "Plan General";
           const pPrecio = Number((s as any)?.planes?.precio) || 45000;
           if (!planCounts[pName]) planCounts[pName] = { count: 0, precio: pPrecio };
@@ -292,14 +293,18 @@ export default function AdminDashboardPage() {
           color: colorPalette[idx % colorPalette.length],
         })).sort((a, b) => b.alumnos - a.alumnos);
 
-        // Mapear últimos 5 pagos
+        // Mapear últimos 5 pagos reales (aprobados o transferencias pendientes; nunca Webpay no aprobado)
         const profilesMap = new Map(alumnosData.map(a => [a.id, {
           nombre: `${a.name || "Alumno"} ${a.last_name || ""}`.trim(),
           correo: a.correo || ""
         }]));
         const subsMap = new Map((subsData || []).map(s => [s.id, (s as any)?.planes?.nombre_plan || "Plan Mensual"]));
 
-        const ultimosPagos: PagoReciente[] = (pagosData || []).slice(0, 5).map(p => {
+        const pagosVisibles = (pagosData || []).filter(p =>
+          p.estado === "aprobado" || (p.estado === "pendiente" && !isWebpayMethod(p.metodo_pago))
+        );
+
+        const ultimosPagos: PagoReciente[] = pagosVisibles.slice(0, 5).map(p => {
           const profileInfo = profilesMap.get(p.user_id) || { nombre: "Alumno Registrado", correo: "" };
           const planName = subsMap.get(p.suscripcion_id) || "Plan Mensual";
           const dateObj = p.fecha_pago ? new Date(p.fecha_pago) : new Date(p.created_at || Date.now());
@@ -318,17 +323,17 @@ export default function AdminDashboardPage() {
         });
 
         setMetrics({
-          gananciasMes: totalAprobadoMes > 0 ? totalAprobadoMes : 1850000,
-          gananciasHistoricas: totalHistorico > 0 ? totalHistorico : 5420000,
-          gananciasPendientes: totalPendiente > 0 ? totalPendiente : 180000,
-          totalAlumnos: totalAlumnos > 0 ? totalAlumnos : 48,
-          alumnosActivos: uniqueActiveUsers > 0 ? uniqueActiveUsers : 39,
-          alumnosNuevosMes: alumnosNuevos > 0 ? alumnosNuevos : 7,
-          pagosPendientesCount: countPendientes > 0 ? countPendientes : 3,
+          gananciasMes: totalAprobadoMes,
+          gananciasHistoricas: totalHistorico,
+          gananciasPendientes: totalPendiente,
+          totalAlumnos,
+          alumnosActivos: uniqueActiveUsers,
+          alumnosNuevosMes: alumnosNuevos,
+          pagosPendientesCount: countPendientes,
           tasaAsistencia: tasaCalculada,
           totalClasesHoy: 4,
-          planesPopulares: planesPopulares.length > 0 ? planesPopulares : metrics.planesPopulares,
-          ultimosPagos: ultimosPagos.length > 0 ? ultimosPagos : metrics.ultimosPagos,
+          planesPopulares,
+          ultimosPagos,
         });
       }
     } catch (err) {
@@ -341,7 +346,7 @@ export default function AdminDashboardPage() {
     try {
       setIsExporting(true);
       const count = await exportAlumnosYPagosToExcel(supabase);
-      toast.success(`Planilla Excel descargada con éxito (${count} alumnos procesados).`);
+      toast.success(`Planilla Excel descargada con éxito (${count} registros exportados).`);
     } catch (err) {
       console.error(err);
       toast.error("Error al exportar planilla Excel.");
@@ -666,26 +671,32 @@ export default function AdminDashboardPage() {
               </div>
 
               <div className="flex flex-col gap-3.5 mt-2">
-                {metrics.planesPopulares.map((plan, i) => (
-                  <div key={i} className="flex flex-col gap-1.5">
-                    <div className="flex items-center justify-between text-xs">
-                      <div className="flex items-center gap-1.5">
-                        <span className="font-bold text-on-surface">{plan.nombre}</span>
-                        <span className="text-[11px] text-on-surface-variant font-mono">({formatCLP(plan.precio)})</span>
+                {metrics.planesPopulares.length === 0 ? (
+                  <p className="text-xs text-on-surface-variant py-6 text-center">
+                    No hay alumnos con plan activo registrado aún.
+                  </p>
+                ) : (
+                  metrics.planesPopulares.map((plan, i) => (
+                    <div key={i} className="flex flex-col gap-1.5">
+                      <div className="flex items-center justify-between text-xs">
+                        <div className="flex items-center gap-1.5">
+                          <span className="font-bold text-on-surface">{plan.nombre}</span>
+                          <span className="text-[11px] text-on-surface-variant font-mono">({formatCLP(plan.precio)})</span>
+                        </div>
+                        <span className="text-on-surface-variant">
+                          <strong className="text-on-surface">{plan.alumnos}</strong> alumnos ({plan.porcentaje}%)
+                        </span>
                       </div>
-                      <span className="text-on-surface-variant">
-                        <strong className="text-on-surface">{plan.alumnos}</strong> alumnos ({plan.porcentaje}%)
-                      </span>
+                      {/* Barra de Progreso */}
+                      <div className="w-full h-2.5 rounded-full bg-surface-container-highest overflow-hidden">
+                        <div 
+                          className={`h-full rounded-full ${plan.color} transition-all duration-500`}
+                          style={{ width: `${Math.min(plan.porcentaje, 100)}%` }}
+                        ></div>
+                      </div>
                     </div>
-                    {/* Barra de Progreso */}
-                    <div className="w-full h-2.5 rounded-full bg-surface-container-highest overflow-hidden">
-                      <div 
-                        className={`h-full rounded-full ${plan.color} transition-all duration-500`}
-                        style={{ width: `${Math.min(plan.porcentaje, 100)}%` }}
-                      ></div>
-                    </div>
-                  </div>
-                ))}
+                  ))
+                )}
               </div>
             </div>
 
@@ -716,44 +727,50 @@ export default function AdminDashboardPage() {
               </div>
 
               <div className="flex flex-col gap-2.5">
-                {metrics.ultimosPagos.map((pago) => (
-                  <div 
-                    key={pago.id}
-                    className="p-3 rounded-xl bg-surface-container-low hover:bg-surface-container-high transition-colors border border-surface-container flex items-center justify-between gap-3"
-                  >
-                    <div className="flex items-center gap-3 min-w-0">
-                      <div className={`w-9 h-9 rounded-full flex items-center justify-center shrink-0 ${
-                        pago.estado === 'aprobado' ? 'bg-emerald-500/10 text-emerald-500' : 'bg-amber-500/10 text-amber-500'
-                      }`}>
-                        <span className="material-symbols-outlined text-[18px]">
-                          {pago.estado === 'aprobado' ? 'check' : 'hourglass_empty'}
-                        </span>
+                {metrics.ultimosPagos.length === 0 ? (
+                  <p className="text-xs text-on-surface-variant py-8 text-center">
+                    No hay pagos aprobados ni transferencias pendientes registrados aún.
+                  </p>
+                ) : (
+                  metrics.ultimosPagos.map((pago) => (
+                    <div 
+                      key={pago.id}
+                      className="p-3 rounded-xl bg-surface-container-low hover:bg-surface-container-high transition-colors border border-surface-container flex items-center justify-between gap-3"
+                    >
+                      <div className="flex items-center gap-3 min-w-0">
+                        <div className={`w-9 h-9 rounded-full flex items-center justify-center shrink-0 ${
+                          pago.estado === 'aprobado' ? 'bg-emerald-500/10 text-emerald-500' : 'bg-amber-500/10 text-amber-500'
+                        }`}>
+                          <span className="material-symbols-outlined text-[18px]">
+                            {pago.estado === 'aprobado' ? 'check' : 'hourglass_empty'}
+                          </span>
+                        </div>
+                        <div className="min-w-0">
+                          <div className="font-bold text-xs text-on-surface truncate">{pago.alumnoNombre}</div>
+                          <div className="text-[11px] text-on-surface-variant truncate">
+                            {pago.planNombre} • {pago.metodo}
+                          </div>
+                        </div>
                       </div>
-                      <div className="min-w-0">
-                        <div className="font-bold text-xs text-on-surface truncate">{pago.alumnoNombre}</div>
-                        <div className="text-[11px] text-on-surface-variant truncate">
-                          {pago.planNombre} • {pago.metodo}
+
+                      <div className="flex flex-col items-end shrink-0">
+                        <span className="font-bold text-xs text-on-surface">
+                          {formatCLP(pago.monto)}
+                        </span>
+                        <div className="flex items-center gap-1.5 mt-0.5">
+                          <span className={`text-[10px] font-bold px-1.5 py-0.2 rounded ${
+                            pago.estado === 'aprobado' 
+                              ? 'bg-emerald-500/15 text-emerald-600' 
+                              : 'bg-amber-500/15 text-amber-600'
+                          }`}>
+                            {pago.estado === 'aprobado' ? 'Aprobado' : 'Pendiente'}
+                          </span>
+                          <span className="text-[10px] text-on-surface-variant">{pago.fecha}</span>
                         </div>
                       </div>
                     </div>
-
-                    <div className="flex flex-col items-end shrink-0">
-                      <span className="font-bold text-xs text-on-surface">
-                        {formatCLP(pago.monto)}
-                      </span>
-                      <div className="flex items-center gap-1.5 mt-0.5">
-                        <span className={`text-[10px] font-bold px-1.5 py-0.2 rounded ${
-                          pago.estado === 'aprobado' 
-                            ? 'bg-emerald-500/15 text-emerald-600' 
-                            : 'bg-amber-500/15 text-amber-600'
-                        }`}>
-                          {pago.estado === 'aprobado' ? 'Aprobado' : 'Pendiente'}
-                        </span>
-                        <span className="text-[10px] text-on-surface-variant">{pago.fecha}</span>
-                      </div>
-                    </div>
-                  </div>
-                ))}
+                  ))
+                )}
               </div>
             </div>
 

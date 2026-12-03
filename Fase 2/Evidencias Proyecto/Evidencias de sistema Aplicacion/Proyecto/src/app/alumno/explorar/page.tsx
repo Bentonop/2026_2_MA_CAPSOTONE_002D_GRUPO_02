@@ -620,7 +620,7 @@ function ExplorarContent() {
           <div className="flex flex-col">
             <span className="font-label-lg text-label-lg text-on-surface font-bold">Política de Asistencia Flexible</span>
             <p className="font-body-sm text-body-sm text-on-surface-variant mt-0.5">
-              Las reservas pueden cancelarse hasta con <strong className="text-on-surface">2 horas de anticipación</strong>, recuperando tu crédito automáticamente.
+              Las reservas pueden cancelarse con reembolso hasta <strong className="text-on-surface">2 horas antes</strong> de la clase. Si cancelas después de ese límite, se libera el cupo pero no se devuelve el crédito.
             </p>
           </div>
         </div>

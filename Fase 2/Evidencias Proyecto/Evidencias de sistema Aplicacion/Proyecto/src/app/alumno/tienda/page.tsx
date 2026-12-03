@@ -1,42 +1,141 @@
 "use client";
 
-import { useState, useEffect } from "react";
+import { useState, useEffect, useCallback, useMemo } from "react";
 import { supabase } from "@/lib/supabase";
+import { calcularVigenciaPlan } from "@/lib/vigenciaPlan";
+import { isWebpayMethod } from "@/lib/webpay";
 import toast from "react-hot-toast";
 
+interface PlanItem {
+  id_plan: string;
+  nombre_plan: string;
+  precio: number;
+  duracion_dias: number;
+  creditos_clases: number;
+  disciplinas_incluidas?: string | null;
+  descripcion?: string | null;
+  ventas?: number | null;
+}
+
 export default function TiendaPage() {
-  const [planes, setPlanes] = useState<any[]>([]);
+  const [planes, setPlanes] = useState<PlanItem[]>([]);
   const [isLoading, setIsLoading] = useState(true);
+  const [sortOrder, setSortOrder] = useState<"default" | "asc" | "desc">("default");
+  const [activePlanIds, setActivePlanIds] = useState<string[]>([]);
+  const [pendingPlanIds, setPendingPlanIds] = useState<string[]>([]);
   
   // Payment Modal State
-  const [selectedPlan, setSelectedPlan] = useState<any | null>(null);
+  const [selectedPlan, setSelectedPlan] = useState<PlanItem | null>(null);
   const [paymentMethod, setPaymentMethod] = useState<"transferencia" | "integrado">("integrado");
   const [comprobanteUrl, setComprobanteUrl] = useState("");
   const [fileName, setFileName] = useState("");
   const [isProcessing, setIsProcessing] = useState(false);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
 
-  useEffect(() => {
-    fetchPlanes();
-  }, []);
-
-  async function fetchPlanes() {
+  const fetchUserPlans = useCallback(async () => {
     try {
       if (!supabase) return;
-      const { data, error } = await supabase
-        .from("planes")
-        .select("*")
-        .eq("estado", true)
-        .order("precio", { ascending: false });
-      
-      if (error) throw error;
-      setPlanes(data || []);
+      const { data: { user } } = await supabase.auth.getUser();
+      if (!user) {
+        setActivePlanIds([]);
+        setPendingPlanIds([]);
+        return;
+      }
+
+      const [subsRes, pagosRes] = await Promise.all([
+        supabase
+          .from("user_suscripciones")
+          .select("id, plan_id, estado, fecha_inicio, fecha_fin, planes(duracion_dias)")
+          .eq("user_id", user.id)
+          .in("estado", ["activa", "pendiente"]),
+        supabase
+          .from("user_pagos")
+          .select("suscripcion_id, metodo_pago, estado")
+          .eq("user_id", user.id)
+          .eq("estado", "pendiente"),
+      ]);
+
+      if (subsRes.error) throw subsRes.error;
+
+      const ahora = Date.now();
+      const pendingTransferSubIds = new Set(
+        (pagosRes.data || [])
+          .filter((p) => !isWebpayMethod(p.metodo_pago) && p.suscripcion_id)
+          .map((p) => p.suscripcion_id as string)
+      );
+
+      const activeIds: string[] = [];
+      const pendingIds: string[] = [];
+
+      (subsRes.data || []).forEach((sub) => {
+        const planRel = Array.isArray(sub.planes) ? sub.planes[0] : sub.planes;
+        if (sub.estado === "activa") {
+          const vigencia = calcularVigenciaPlan(
+            sub.estado,
+            sub.fecha_inicio,
+            sub.fecha_fin,
+            planRel?.duracion_dias ?? null,
+            ahora
+          );
+          if (vigencia.estado === "activa" && sub.plan_id) {
+            activeIds.push(sub.plan_id);
+          }
+        } else if (sub.estado === "pendiente" && pendingTransferSubIds.has(sub.id) && sub.plan_id) {
+          pendingIds.push(sub.plan_id);
+        }
+      });
+
+      setActivePlanIds(Array.from(new Set(activeIds)));
+      setPendingPlanIds(Array.from(new Set(pendingIds)));
     } catch (error) {
-      console.error("Error fetching planes:", error);
-    } finally {
-      setIsLoading(false);
+      console.error("Error fetching user active plans:", error);
     }
-  }
+  }, []);
+
+  useEffect(() => {
+    let mounted = true;
+    async function init() {
+      await Promise.all([
+        (async () => {
+          try {
+            if (!supabase) return;
+            const { data, error } = await supabase
+              .from("planes")
+              .select("*")
+              .eq("estado", true)
+              .order("precio", { ascending: false });
+            if (error) throw error;
+            if (mounted) setPlanes((data || []) as PlanItem[]);
+          } catch (error) {
+            console.error("Error fetching planes:", error);
+          } finally {
+            if (mounted) setIsLoading(false);
+          }
+        })(),
+        fetchUserPlans(),
+      ]);
+    }
+    void init();
+    const handleFocus = () => void fetchUserPlans();
+    window.addEventListener("focus", handleFocus);
+    return () => {
+      mounted = false;
+      window.removeEventListener("focus", handleFocus);
+    };
+  }, [fetchUserPlans]);
+
+  const sortedPlanes = useMemo(() => {
+    if (sortOrder === "default") return planes;
+    return [...planes].sort((a, b) =>
+      sortOrder === "asc"
+        ? Number(a.precio) - Number(b.precio)
+        : Number(b.precio) - Number(a.precio)
+    );
+  }, [planes, sortOrder]);
+
+  const toggleSortOrder = () => {
+    setSortOrder((prev) => (prev === "asc" ? "desc" : "asc"));
+  };
 
   const showToast = (msg: string) => {
     setToastMessage(msg);
@@ -45,6 +144,12 @@ export default function TiendaPage() {
 
   const procesarCompra = async () => {
     if (!selectedPlan || !paymentMethod) return;
+
+    if (activePlanIds.includes(selectedPlan.id_plan) || pendingPlanIds.includes(selectedPlan.id_plan)) {
+      toast.error("Ya tienes este plan activo o pendiente de validación.");
+      setSelectedPlan(null);
+      return;
+    }
 
     if (paymentMethod === "transferencia" && !comprobanteUrl.trim()) {
       toast.error("Por favor adjunta o ingresa el comprobante de transferencia.");
@@ -107,7 +212,6 @@ export default function TiendaPage() {
       // ==========================================
       // FLUJO 2: TRANSFERENCIA MANUAL
       // ==========================================
-      const isManual = true;
       const estadoSub = "pendiente";
       const estadoPago = "pendiente";
       const creditos = 0;
@@ -138,11 +242,14 @@ export default function TiendaPage() {
 
       setSelectedPlan(null);
       setComprobanteUrl("");
+      setFileName("");
+      await fetchUserPlans();
       showToast("¡Comprobante enviado! El administrador lo revisará pronto.");
       
-    } catch (error: any) {
+    } catch (error: unknown) {
       console.error("Error al procesar compra:", error);
-      toast.error(error?.message || "Error al procesar la compra. Intenta nuevamente.");
+      const mensaje = error instanceof Error ? error.message : "Error al procesar la compra. Intenta nuevamente.";
+      toast.error(mensaje);
     } finally {
       setIsProcessing(false);
     }
@@ -157,9 +264,25 @@ export default function TiendaPage() {
             <span className="material-symbols-outlined text-[28px] text-primary">storefront</span>
             <h1 className="font-headline-sm text-headline-sm text-on-surface font-bold">Planes Disponibles</h1>
           </div>
-          <button className="flex items-center text-secondary font-label-md">
-            <span className="material-symbols-outlined text-[20px]">filter_list</span>
-            Filtrar
+          <button
+            type="button"
+            onClick={toggleSortOrder}
+            className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl border text-xs font-label-md font-bold transition-all active:scale-95 ${
+              sortOrder === "default"
+                ? "border-transparent text-secondary hover:bg-surface-container-low"
+                : "border-primary/30 bg-primary/10 text-primary"
+            }`}
+          >
+            <span className="material-symbols-outlined text-[18px]">
+              {sortOrder === "asc" ? "arrow_upward" : sortOrder === "desc" ? "arrow_downward" : "filter_list"}
+            </span>
+            <span>
+              {sortOrder === "asc"
+                ? "Menor a mayor"
+                : sortOrder === "desc"
+                  ? "Mayor a menor"
+                  : "Filtrar"}
+            </span>
           </button>
         </div>
 
@@ -179,11 +302,24 @@ export default function TiendaPage() {
                 ? planes.find(p => (p.ventas || 0) === maxVentas)?.id_plan 
                 : planes[0]?.id_plan;
 
-              return planes.map((plan) => {
+              return sortedPlanes.map((plan) => {
                 const isDestacado = plan.id_plan === destacadoId;
+                const isAlreadyActive = activePlanIds.includes(plan.id_plan);
+                const isPendingValidation = !isAlreadyActive && pendingPlanIds.includes(plan.id_plan);
+                const isDisabled = isAlreadyActive || isPendingValidation;
                 
                 return (
-                <div key={plan.id_plan} onClick={() => setSelectedPlan(plan)} className={`flex flex-col rounded-2xl border shadow-sm p-space-lg gap-space-md cursor-pointer hover:shadow-md transition-all active:scale-[0.99] hover:border-primary/50 ${isDestacado ? 'bg-surface-container-lowest border-primary/30 border-2' : 'bg-surface-container-low border-surface-container'}`}>
+                <div
+                  key={plan.id_plan}
+                  onClick={() => {
+                    if (!isDisabled) setSelectedPlan(plan);
+                  }}
+                  className={`flex flex-col rounded-2xl border shadow-sm p-space-lg gap-space-md transition-all ${
+                    isDisabled
+                      ? "opacity-75 cursor-not-allowed"
+                      : "cursor-pointer hover:shadow-md active:scale-[0.99] hover:border-primary/50"
+                  } ${isDestacado ? 'bg-surface-container-lowest border-primary/30 border-2' : 'bg-surface-container-low border-surface-container'}`}
+                >
                   {isDestacado && (
                     <div className="flex items-center gap-1.5 text-primary">
                       <span className="material-symbols-outlined text-[20px]" style={{ fontVariationSettings: '"FILL" 1' }}>star</span>
@@ -225,11 +361,36 @@ export default function TiendaPage() {
                   </p>
 
                   <button 
-                    onClick={() => setSelectedPlan(plan)}
-                    className={`w-full h-14 rounded-xl font-label-lg font-bold flex items-center justify-center gap-2 hover:opacity-90 active:scale-95 transition-all shadow-sm ${isDestacado ? 'bg-primary text-on-primary' : 'bg-surface-container-highest text-on-surface'}`}
+                    type="button"
+                    disabled={isDisabled}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      if (!isDisabled) setSelectedPlan(plan);
+                    }}
+                    className={`w-full h-14 rounded-xl font-label-lg font-bold flex items-center justify-center gap-2 transition-all shadow-sm ${
+                      isDisabled
+                        ? "bg-surface-container text-on-surface-variant opacity-60 cursor-not-allowed"
+                        : isDestacado
+                          ? "bg-primary text-on-primary hover:opacity-90 active:scale-95"
+                          : "bg-surface-container-highest text-on-surface hover:opacity-90 active:scale-95"
+                    }`}
                   >
-                    Adquirir
-                    <span className="material-symbols-outlined text-[20px]">shopping_cart_checkout</span>
+                    {isAlreadyActive ? (
+                      <>
+                        Ya tienes este plan activo
+                        <span className="material-symbols-outlined text-[20px]">check_circle</span>
+                      </>
+                    ) : isPendingValidation ? (
+                      <>
+                        Transferencia en revisión
+                        <span className="material-symbols-outlined text-[20px]">hourglass_top</span>
+                      </>
+                    ) : (
+                      <>
+                        Adquirir
+                        <span className="material-symbols-outlined text-[20px]">shopping_cart_checkout</span>
+                      </>
+                    )}
                   </button>
                 </div>
               );
