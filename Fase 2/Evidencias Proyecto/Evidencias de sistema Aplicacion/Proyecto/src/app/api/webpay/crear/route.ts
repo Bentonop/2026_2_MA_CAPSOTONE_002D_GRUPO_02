@@ -1,6 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
 import { createClient } from "@supabase/supabase-js";
 import { createWebpayTransaction } from "@/lib/webpay";
+import { signWebpayContext } from "@/lib/webpayContext";
+import { calcularVigenciaPlan } from "@/lib/vigenciaPlan";
 
 export async function POST(req: NextRequest) {
   try {
@@ -66,6 +68,33 @@ export async function POST(req: NextRequest) {
       );
     }
 
+    // 1b. Evitar que el usuario vuelva a comprar el mismo plan si ya lo tiene activo
+    const { data: activeSubs } = await dbClient
+      .from("user_suscripciones")
+      .select("id, estado, fecha_inicio, fecha_fin")
+      .eq("user_id", userId)
+      .eq("plan_id", planId)
+      .eq("estado", "activa");
+
+    const nowMs = Date.now();
+    const alreadyActive = (activeSubs || []).some((sub) => {
+      const vigencia = calcularVigenciaPlan(
+        sub.estado,
+        sub.fecha_inicio,
+        sub.fecha_fin,
+        plan.duracion_dias,
+        nowMs
+      );
+      return vigencia.estado === "activa";
+    });
+
+    if (alreadyActive) {
+      return NextResponse.json(
+        { ok: false, mensaje: "Ya tienes este plan activo." },
+        { status: 400 }
+      );
+    }
+
     // 2. Parámetros de Transbank Webpay
     // buy_order debe tener máximo 26 caracteres
     const timestamp = Date.now().toString().slice(-8);
@@ -75,56 +104,27 @@ export async function POST(req: NextRequest) {
     // session_id debe tener máximo 61 caracteres
     const sessionId = `SES-${userId.slice(0, 8)}-${timestamp}`;
 
-    // Obtener la URL de retorno dinámica
+    // Obtener la URL de retorno dinámica con contexto firmado (no se guarda nada en BD hasta aprobación)
     const origin = req.headers.get("origin") || req.nextUrl.origin || "http://localhost:3000";
-    const returnUrl = customReturnUrl || `${origin}/api/webpay/retorno`;
+    const baseReturnUrl = customReturnUrl || `${origin}/api/webpay/retorno`;
+    const returnUrlObj = new URL(baseReturnUrl, origin);
+    returnUrlObj.searchParams.set(
+      "ctx",
+      signWebpayContext({
+        userId,
+        planId: String(plan.id_plan),
+        buyOrder,
+      })
+    );
+    const returnUrl = returnUrlObj.toString();
 
-    // 3. Iniciar transacción en Webpay Plus
+    // 3. Iniciar transacción en Webpay Plus (sin crear registros pendientes en BD)
     const webpayRes = await createWebpayTransaction({
       buyOrder,
       sessionId,
       amount: Number(plan.precio),
       returnUrl,
     });
-
-    // 4. Crear registro pendiente de suscripción
-    const { data: subData, error: subError } = await dbClient
-      .from("user_suscripciones")
-      .insert({
-        user_id: userId,
-        plan_id: plan.id_plan,
-        estado: "pendiente",
-        creditos_restantes: 0,
-        fecha_inicio: null,
-        fecha_fin: null,
-      })
-      .select("id")
-      .single();
-
-    if (subError) {
-      console.error("Error al registrar suscripción pendiente:", subError);
-      return NextResponse.json(
-        { ok: false, mensaje: "Error al preparar la suscripción en base de datos." },
-        { status: 500 }
-      );
-    }
-
-    // 5. Crear registro pendiente de pago asociado al token
-    const tokenIdentifier = webpayRes.token;
-    const { error: pagoError } = await dbClient
-      .from("user_pagos")
-      .insert({
-        suscripcion_id: subData.id,
-        user_id: userId,
-        monto: plan.precio,
-        metodo_pago: "webpay",
-        estado: "pendiente",
-        comprobante_url: `TBK:${tokenIdentifier}:${buyOrder}`,
-      });
-
-    if (pagoError) {
-      console.error("Error al registrar pago pendiente:", pagoError);
-    }
 
     return NextResponse.json({
       ok: true,
@@ -133,10 +133,11 @@ export async function POST(req: NextRequest) {
       buyOrder,
       isSimulated: webpayRes.isSimulated || false,
     });
-  } catch (error: any) {
+  } catch (error: unknown) {
     console.error("Error en /api/webpay/crear:", error);
+    const mensaje = error instanceof Error ? error.message : "Error interno al iniciar Webpay.";
     return NextResponse.json(
-      { ok: false, mensaje: error?.message || "Error interno al iniciar Webpay." },
+      { ok: false, mensaje },
       { status: 500 }
     );
   }

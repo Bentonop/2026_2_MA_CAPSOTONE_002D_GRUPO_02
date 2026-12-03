@@ -4,6 +4,7 @@ import { useState, useEffect, Suspense } from "react";
 import { useSearchParams } from "next/navigation";
 import Link from "next/link";
 import { supabase } from "@/lib/supabase";
+import { toLocalISOString } from "@/lib/utils";
 import toast from "react-hot-toast";
 
 interface ClassSession {
@@ -99,11 +100,11 @@ function ExplorarContent() {
   ];
 
   useEffect(() => {
-    // La semana se muestra de lunes a domingo; hoy queda seleccionado.
+    // La semana se muestra de lunes a domingo; en la semana actual queda seleccionado hoy.
     const today = new Date();
     const monday = new Date(today);
     monday.setHours(0, 0, 0, 0);
-    monday.setDate(monday.getDate() - (monday.getDay() + 6) % 7);
+    monday.setDate(monday.getDate() - (monday.getDay() + 6) % 7 + weekOffset * 7);
     const nextMonday = new Date(monday);
     nextMonday.setDate(monday.getDate() + 7);
     const upcomingDays = [];
@@ -123,10 +124,15 @@ function ExplorarContent() {
     }
     
     setCurrentWeek(upcomingDays);
-    setActiveDay(today.toDateString());
-    setWeekHeader(`${monthNames[today.getMonth()]} ${today.getFullYear().toString().substring(2)}`);
+    setActiveDay(weekOffset === 0 ? today.toDateString() : monday.toDateString());
+    const headerRef = weekOffset === 0 ? today : monday;
+    setWeekHeader(`${monthNames[headerRef.getMonth()]} ${headerRef.getFullYear().toString().substring(2)}`);
+
+    const startFilter = weekOffset === 0 ? toLocalISOString(today) : toLocalISOString(monday);
+    const endFilter = toLocalISOString(nextMonday);
 
     async function fetchAvailableClasses() {
+      setIsLoading(true);
       try {
         if (!supabase) throw new Error("Supabase client is null");
         
@@ -137,8 +143,8 @@ function ExplorarContent() {
             profiles:id_profesor (name)
           `)
           .eq("estado_clase", "programada")
-          .gte("fecha_hora_inicio", today.toISOString())
-          .lt("fecha_hora_inicio", nextMonday.toISOString())
+          .gte("fecha_hora_inicio", startFilter)
+          .lt("fecha_hora_inicio", endFilter)
           .order("fecha_hora_inicio", { ascending: true });
 
         if (error) throw error;
@@ -238,7 +244,13 @@ function ExplorarContent() {
     fetchAvailableClasses();
     fetchActiveSubscription();
     fetchUserReservations();
-  }, []);
+
+    const onFocus = () => {
+      void fetchAvailableClasses();
+    };
+    window.addEventListener("focus", onFocus);
+    return () => window.removeEventListener("focus", onFocus);
+  }, [weekOffset]);
 
   const showToast = (msg: string) => {
     setToastMessage(msg);
@@ -442,11 +454,44 @@ function ExplorarContent() {
       <section className="flex flex-col mt-space-md py-space-sm bg-surface">
         <div className="flex flex-col gap-2 px-margin-mobile py-1" id="calendar-days-rail">
           
-          <div className="flex items-center gap-2">
-            <div className="w-7 h-7 rounded-lg bg-surface-container-high text-on-surface flex items-center justify-center">
-              <span className="material-symbols-outlined">calendar_month</span>
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <div className="w-7 h-7 rounded-lg bg-surface-container-high text-on-surface flex items-center justify-center">
+                <span className="material-symbols-outlined">calendar_month</span>
+              </div>
+              <span className="font-label-sm text-[10px] text-on-surface font-bold uppercase tracking-widest">{weekHeader.substring(0, 3)} {weekHeader.slice(-2)}</span>
             </div>
-            <span className="font-label-sm text-[10px] text-on-surface font-bold uppercase tracking-widest">{weekHeader.substring(0, 3)} {weekHeader.slice(-2)}</span>
+
+            <div className="flex items-center bg-surface-container rounded-xl p-0.5 border border-surface-container-high/40">
+              <button
+                type="button"
+                onClick={() => setWeekOffset(prev => Math.max(0, prev - 1))}
+                disabled={weekOffset === 0}
+                title="Semana anterior"
+                className="w-7 h-7 rounded-lg hover:bg-surface-container-high flex items-center justify-center text-on-surface transition-colors disabled:opacity-30 disabled:cursor-not-allowed"
+              >
+                <span className="material-symbols-outlined text-[16px]">chevron_left</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setWeekOffset(0)}
+                className={`px-2 h-7 rounded-lg text-[10px] font-bold transition-all ${
+                  weekOffset === 0
+                    ? "bg-primary text-on-primary shadow-2xs"
+                    : "text-secondary hover:text-on-surface"
+                }`}
+              >
+                Esta semana
+              </button>
+              <button
+                type="button"
+                onClick={() => setWeekOffset(prev => prev + 1)}
+                title="Semana siguiente"
+                className="w-7 h-7 rounded-lg hover:bg-surface-container-high flex items-center justify-center text-on-surface transition-colors"
+              >
+                <span className="material-symbols-outlined text-[16px]">chevron_right</span>
+              </button>
+            </div>
           </div>
 
           <div className="grid grid-cols-7 gap-1 sm:gap-2">
@@ -620,7 +665,7 @@ function ExplorarContent() {
           <div className="flex flex-col">
             <span className="font-label-lg text-label-lg text-on-surface font-bold">Política de Asistencia Flexible</span>
             <p className="font-body-sm text-body-sm text-on-surface-variant mt-0.5">
-              Las reservas pueden cancelarse hasta con <strong className="text-on-surface">2 horas de anticipación</strong>, recuperando tu crédito automáticamente.
+              Las reservas pueden cancelarse con reembolso hasta <strong className="text-on-surface">2 horas antes</strong> de la clase. Si cancelas después de ese límite, se libera el cupo pero no se devuelve el crédito.
             </p>
           </div>
         </div>

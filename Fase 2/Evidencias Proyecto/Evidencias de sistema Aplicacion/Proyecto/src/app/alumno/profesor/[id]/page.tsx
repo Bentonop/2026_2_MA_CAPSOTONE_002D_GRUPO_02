@@ -3,6 +3,7 @@
 import { useState, useEffect } from "react";
 import { useParams, useRouter } from "next/navigation";
 import { supabase } from "@/lib/supabase";
+import { toLocalISOString } from "@/lib/utils";
 
 export default function ProfesorPublicProfilePage() {
   const params = useParams();
@@ -35,7 +36,7 @@ export default function ProfesorPublicProfilePage() {
           .from("clase")
           .select("*")
           .eq("id_profesor", user.id)
-          .gte("fecha_hora_inicio", new Date().toISOString())
+          .gte("fecha_hora_inicio", toLocalISOString(new Date()))
           .order("fecha_hora_inicio", { ascending: true })
           .limit(10);
           

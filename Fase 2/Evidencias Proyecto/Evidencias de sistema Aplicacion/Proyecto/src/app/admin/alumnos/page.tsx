@@ -4,7 +4,8 @@ import { useState, useEffect, useCallback } from "react";
 import { calcularVigenciaPlan } from "@/lib/vigenciaPlan";
 import { supabase } from "@/lib/supabase";
 import toast from "react-hot-toast";
-import { exportAlumnosYPagosToExcel, exportFinanzasToExcel, exportHistorialPagosToExcel } from "@/lib/exportExcel";
+import { exportClasesRegistradasToExcel } from "@/lib/exportExcel";
+import { isWebpayMethod } from "@/lib/webpay";
 
 interface Profile {
   id: string;
@@ -102,13 +103,8 @@ export default function AdminAlumnosPage() {
     if (!supabase) return;
     setIsExporting(true);
     try {
-      if (activeTab === "pagos") {
-        const count = await exportHistorialPagosToExcel(supabase);
-        toast.success(`Historial de pagos y transacciones descargado (${count} registros).`);
-      } else {
-        const count = await exportAlumnosYPagosToExcel(supabase);
-        toast.success(`Reporte detallado de alumnos descargado (${count} alumnos).`);
-      }
+      const count = await exportClasesRegistradasToExcel(supabase);
+      toast.success(`Reporte de clases registradas descargado (${count} clases exportadas).`);
     } catch (err: unknown) {
       console.error("Error al exportar Excel:", err);
       toast.error("No se pudo generar el archivo Excel. Intenta nuevamente.");
@@ -255,22 +251,33 @@ export default function AdminAlumnosPage() {
         plans = (data || []) as typeof plans;
       }
 
-      setHistorialPlanes(subscriptions.map(subscription => {
-        const plan = plans.find(item => item.id_plan === subscription.plan_id);
-        const payment = payments.find(item => item.suscripcion_id === subscription.id);
-        return {
-          id: subscription.id,
-          nombre: plan?.nombre_plan || "Plan no disponible",
-          estado: subscription.estado,
-          fechaInicio: subscription.fecha_inicio,
-          fechaFin: subscription.fecha_fin,
-          duracionDias: plan?.duracion_dias ?? null,
-          creditosRestantes: subscription.creditos_restantes,
-          precio: payment?.monto ?? plan?.precio ?? null,
-          pagoEstado: payment?.estado ?? null,
-          metodoPago: payment?.metodo_pago ?? null
-        };
-      }));
+      setHistorialPlanes(
+        subscriptions
+          .filter(subscription => {
+            if (subscription.estado === "cancelada") return false;
+            const payment = payments.find(item => item.suscripcion_id === subscription.id);
+            if (payment && isWebpayMethod(payment.metodo_pago) && payment.estado !== "aprobado") {
+              return false;
+            }
+            return true;
+          })
+          .map(subscription => {
+            const plan = plans.find(item => item.id_plan === subscription.plan_id);
+            const payment = payments.find(item => item.suscripcion_id === subscription.id);
+            return {
+              id: subscription.id,
+              nombre: plan?.nombre_plan || "Plan no disponible",
+              estado: subscription.estado,
+              fechaInicio: subscription.fecha_inicio,
+              fechaFin: subscription.fecha_fin,
+              duracionDias: plan?.duracion_dias ?? null,
+              creditosRestantes: subscription.creditos_restantes,
+              precio: payment?.monto ?? plan?.precio ?? null,
+              pagoEstado: payment?.estado ?? null,
+              metodoPago: payment?.metodo_pago ?? null
+            };
+          })
+      );
       setHistorialClases(reservations
         .map(reservation => ({
           ...reservation,
@@ -385,7 +392,7 @@ export default function AdminAlumnosPage() {
       setIsLoading(true);
       if (!supabase) return;
       
-      // Fetch pagos pendientes
+      // Fetch pagos pendientes (únicamente transferencias manuales; Webpay solo se registra si es aprobado)
       const { data: pagosData, error: pagosError } = await supabase
         .from("user_pagos")
         .select("*")
@@ -393,10 +400,14 @@ export default function AdminAlumnosPage() {
         .order("fecha_pago", { ascending: true });
         
       if (pagosError) throw pagosError;
+
+      const transferenciasPendientes = (pagosData || []).filter(
+        (pago: any) => !isWebpayMethod(pago.metodo_pago)
+      );
       
       // For each pago, fetch user info and plan info
       // In a real app this would be a join, doing it simply here for prototype
-      const pagosEnriched = await Promise.all((pagosData || []).map(async (pago: any) => {
+      const pagosEnriched = await Promise.all(transferenciasPendientes.map(async (pago: any) => {
         const { data: profile } = await supabase!.from("profiles").select("*").eq("id", pago.user_id).single();
         
         // get suscripcion to get plan
@@ -499,19 +510,19 @@ export default function AdminAlumnosPage() {
       <header className="pt-safe pb-4 px-margin-mobile flex flex-col justify-end sticky top-0 z-10 glass-panel border-x-0 border-t-0 rounded-none border-b border-surface-container shadow-sm min-h-[90px]">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <h1 className="font-headline-md text-headline-md gradient-text font-bold">Gestión de Alumnos</h1>
-          <div className="flex items-center gap-2">
-            <button
-              onClick={handleExportExcel}
-              disabled={isExporting}
-              title="Descargar reporte a Excel (.csv compatible con Microsoft Excel y Google Sheets)"
-              className="px-3.5 h-10 rounded-full border border-emerald-500/40 bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-500 flex items-center gap-1.5 shadow-sm active:scale-95 transition-all font-bold text-xs disabled:opacity-50"
-            >
-              <span className={`material-symbols-outlined text-[18px] ${isExporting ? 'animate-spin' : ''}`}>
-                {isExporting ? 'refresh' : 'download'}
-              </span>
-              <span>{isExporting ? 'Generando...' : activeTab === 'pagos' ? 'Descargar Excel Pagos' : 'Descargar Excel'}</span>
-            </button>
-            {activeTab === "alumnos" && (
+          {activeTab === "alumnos" && (
+            <div className="flex items-center gap-2">
+              <button
+                onClick={handleExportExcel}
+                disabled={isExporting}
+                title="Descargar Excel con cada clase registrada, horarios y alumnos inscritos"
+                className="px-3.5 h-10 rounded-full border border-emerald-500/40 bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-500 flex items-center gap-1.5 shadow-sm active:scale-95 transition-all font-bold text-xs disabled:opacity-50"
+              >
+                <span className={`material-symbols-outlined text-[18px] ${isExporting ? 'animate-spin' : ''}`}>
+                  {isExporting ? 'refresh' : 'download'}
+                </span>
+                <span>{isExporting ? 'Generando...' : 'Excel Clases'}</span>
+              </button>
               <button 
                 onClick={() => setIsInviteModalOpen(true)}
                 className="px-4 h-10 rounded-full premium-btn flex items-center gap-2 shadow-sm active:scale-95 transition-transform font-bold text-sm"
@@ -519,8 +530,8 @@ export default function AdminAlumnosPage() {
                 <span className="material-symbols-outlined text-[20px]">mail</span>
                 Invitar
               </button>
-            )}
-          </div>
+            </div>
+          )}
         </div>
       </header>
 
@@ -658,10 +669,6 @@ export default function AdminAlumnosPage() {
                       <button onClick={() => void abrirHistorial(alumno)} className="flex-1 h-10 rounded-lg glass-panel border border-surface-container-highest font-label-sm font-bold text-on-surface flex items-center justify-center gap-1">
                         <span className="material-symbols-outlined text-[18px]">history</span>
                         Historial
-                      </button>
-                      <button className="flex-1 h-10 rounded-lg bg-primary text-on-primary font-label-sm font-bold flex items-center justify-center gap-1">
-                        <span className="material-symbols-outlined text-[18px]">add_circle</span>
-                        Plan
                       </button>
                       <button 
                         onClick={() => handleDeleteAlumno(alumno.id, alumno.name)}

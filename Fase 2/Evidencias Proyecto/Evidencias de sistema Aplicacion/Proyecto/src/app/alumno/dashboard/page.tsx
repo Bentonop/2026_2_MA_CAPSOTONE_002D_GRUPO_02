@@ -3,6 +3,7 @@
 import { useState, useEffect, useCallback } from "react";
 import Link from "next/link";
 import { supabase } from "@/lib/supabase";
+import { toLocalISOString } from "@/lib/utils";
 
 interface ScheduleDay {
   day: string;
@@ -153,8 +154,8 @@ export default function AlumnoDashboard() {
           profiles:id_profesor (name)
         `)
         .in("estado_clase", ["programada", "en_curso"])
-        .gte("fecha_hora_inicio", monday.toISOString())
-        .lt("fecha_hora_inicio", nextMonday.toISOString())
+        .gte("fecha_hora_inicio", toLocalISOString(monday))
+        .lt("fecha_hora_inicio", toLocalISOString(nextMonday))
         .order("fecha_hora_inicio", { ascending: true });
 
       if (clasesError) throw clasesError;

@@ -3,11 +3,14 @@
 import { useState, useEffect } from "react";
 import Link from "next/link";
 import { supabase } from "@/lib/supabase";
+import { sincronizarClasesActivas } from "@/lib/clases";
+import { toLocalISOString } from "@/lib/utils";
 
 interface PastClass {
   id: string;
   name: string;
   level: string;
+  status: string;
   duration: number;
   timeRange: string;
   room: string;
@@ -46,10 +49,12 @@ export default function ProfesorMetricasPage() {
           targetProfId = prof?.id;
         }
 
+        await sincronizarClasesActivas(supabase);
+
         let query = supabase
           .from("clase")
           .select("*")
-          .lt("fecha_hora_fin", now.toISOString())
+          .or(`estado_clase.eq.finalizada,fecha_hora_fin.lt.${toLocalISOString(now)}`)
           .order("fecha_hora_inicio", { ascending: false });
 
         if (targetProfId) {
@@ -69,7 +74,8 @@ export default function ProfesorMetricasPage() {
             return {
               id: c.id_clase.toString(),
               name: c.nombre_clase,
-              level: "Pole Sport", // Etiqueta mockeada según el diseño
+              level: c.estado_clase === "finalizada" ? "Finalizada" : c.estado_clase === "cancelada" ? "Cancelada" : "Completada",
+              status: c.estado_clase || "finalizada",
               duration: duration || 75,
               timeRange: `${start.getHours().toString().padStart(2, '0')}:${start.getMinutes().toString().padStart(2, '0')} - ${end.getHours().toString().padStart(2, '0')}:${end.getMinutes().toString().padStart(2, '0')}`,
               room: c.sala || "Sala Pole 1",

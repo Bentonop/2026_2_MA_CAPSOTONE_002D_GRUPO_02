@@ -4,7 +4,8 @@ import { Suspense, useState, useEffect, useRef } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { identidadDocente, nombreDocenteRegistrado } from "@/lib/identidadDocente";
 import { supabase } from "@/lib/supabase";
-import { deleteClassesCascade } from "@/lib/clases";
+import { deleteClassesCascade, sincronizarClasesActivas } from "@/lib/clases";
+import { toLocalISOString } from "@/lib/utils";
 import DetalleAsistencia, { type SesionAsistencia } from "./DetalleAsistencia";
 import toast from "react-hot-toast";
 
@@ -391,14 +392,15 @@ function AdminGestionContent() {
     const consulta = ++consultaSesiones.current;
     if (showLoading) setIsLoadingRealClasses(true);
     try {
+      await sincronizarClasesActivas(supabase);
       const today = new Date();
       today.setHours(0, 0, 0, 0);
 
       const query = supabase.from("clase").select("*, profiles:id_profesor(name, last_name, correo)");
-      const fecha = today.toISOString();
+      const fecha = toLocalISOString(today);
       const { data, error } = await (verHistorial
-        ? query.lt("fecha_hora_fin", fecha)
-        : query.gte("fecha_hora_fin", fecha))
+        ? query.or(`estado_clase.eq.finalizada,fecha_hora_fin.lt.${fecha}`)
+        : query.neq("estado_clase", "finalizada").gte("fecha_hora_fin", fecha))
         .order("fecha_hora_inicio", { ascending: ordenAscendente })
         .order("id_clase", { ascending: ordenAscendente })
         .limit(60);
@@ -697,6 +699,7 @@ function AdminGestionContent() {
                         <span className={`px-2.5 py-0.5 rounded-full font-label-caps text-[10px] font-bold shrink-0 ${
                           cls.estado_clase === 'cancelada' ? 'bg-error/10 text-error' :
                           cls.estado_clase === 'en_curso' ? 'bg-emerald-500/10 text-emerald-600' :
+                          cls.estado_clase === 'finalizada' ? 'bg-surface-container-high text-secondary' :
                           'bg-primary/10 text-primary'
                         }`}>
                           {cls.estado_clase?.toUpperCase() || 'PROGRAMADA'}

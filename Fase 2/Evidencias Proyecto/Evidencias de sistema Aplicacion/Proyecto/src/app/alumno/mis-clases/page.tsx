@@ -3,6 +3,7 @@
 import { useState, useEffect } from "react";
 import Link from "next/link";
 import { supabase } from "@/lib/supabase";
+import { sincronizarClasesActivas } from "@/lib/clases";
 import { crearPaseAlumno } from "@/lib/paseAlumno";
 import { QRCodeSVG } from "qrcode.react";
 import toast from "react-hot-toast";
@@ -14,8 +15,9 @@ export default function MisClasesPage() {
   const [isLoading, setIsLoading] = useState(true);
   const [cancellingId, setCancellingId] = useState<number | null>(null);
 
-  // Estado para modal de Pase QR del alumno
+  // Estado para modal de Pase QR del alumno y modal de confirmación de cancelación
   const [selectedReserva, setSelectedReserva] = useState<any | null>(null);
+  const [cancelModalData, setCancelModalData] = useState<{ reserva: any; isLateCancel: boolean } | null>(null);
 
   const fetchMyClasses = async () => {
     if (!supabase) return;
@@ -32,6 +34,8 @@ export default function MisClasesPage() {
       setIsLoading(false);
       return;
     }
+
+    await sincronizarClasesActivas(supabase);
     
     const { data: subs } = await supabase
       .from("user_suscripciones")
@@ -72,80 +76,45 @@ export default function MisClasesPage() {
   }, []);
 
   const handleCancelarReserva = async (reserva: any) => {
-    const classStartTime = new Date(reserva.clase.fecha_hora_inicio);
-    const hoursDifference = (classStartTime.getTime() - Date.now()) / (1000 * 60 * 60);
-
-    // Regla estricta: Solo permitir cancelar con al menos 2 horas de anticipación
-    if (hoursDifference < 2) {
-      toast.error("No es posible cancelar: las cancelaciones deben realizarse con al menos 2 horas de anticipación al inicio de la clase.");
-      return;
-    }
-
-    const confirmMessage = `¿Deseas cancelar tu reserva para "${reserva.clase.nombre_clase}"?\n\nAl cancelar con más de 2 horas de anticipación, tu crédito será reembolsado automáticamente a tu cuenta.`;
-
-    if (!window.confirm(confirmMessage)) return;
-
     setCancellingId(reserva.id_reserva);
     try {
       if (!supabase) throw new Error("No hay cliente Supabase inicializado");
 
-      const { data: { user } } = await supabase.auth.getUser();
-      const studentId = reserva.id_usuario || user?.id;
-
-      // 1. Marcar reserva como cancelada
-      const { error: cancelError } = await supabase
-        .from("reserva")
-        .update({ estado_reserva: "cancelada" })
-        .eq("id_reserva", reserva.id_reserva);
-
-      if (cancelError) throw cancelError;
-
-      // 2. Decrementar cupos_inscritos en la clase
-      const currentEnrolled = reserva.clase.cupos_inscritos || 1;
-      await supabase
-        .from("clase")
-        .update({ cupos_inscritos: Math.max(0, currentEnrolled - 1) })
-        .eq("id_clase", reserva.clase.id_clase);
-
-      // 3. Reembolsar 1 crédito a la suscripción activa del alumno
-      let reembolsado = false;
-      if (studentId) {
-        const { data: sub } = await supabase
-          .from("user_suscripciones")
-          .select("id, creditos_restantes")
-          .eq("user_id", studentId)
-          .eq("estado", "activa")
-          .order("created_at", { ascending: false })
-          .limit(1)
-          .maybeSingle();
-
-        if (sub) {
-          const { error: subUpdateError } = await supabase
-            .from("user_suscripciones")
-            .update({ 
-              creditos_restantes: (sub.creditos_restantes || 0) + 1,
-              updated_at: new Date().toISOString()
-            })
-            .eq("id", sub.id);
-
-          if (!subUpdateError) {
-            reembolsado = true;
-            setCredits(prev => prev + 1);
-          }
-        }
+      const { data: { session } } = await supabase.auth.getSession();
+      if (!session?.access_token) {
+        throw new Error("Tu sesión expiró. Inicia sesión nuevamente.");
       }
 
-      // 4. Actualizar lista local de reservas
+      const response = await fetch("/api/reservas/cancelar", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${session.access_token}`,
+        },
+        body: JSON.stringify({ idReserva: reserva.id_reserva }),
+      });
+
+      const result = await response.json();
+      if (!response.ok || !result.ok) {
+        throw new Error(result.mensaje || "No se pudo cancelar la reserva.");
+      }
+
+      if (result.reembolsado) {
+        setCredits(prev => prev + 1);
+      }
+
       setReservas(prev => prev.filter(r => r.id_reserva !== reserva.id_reserva));
+      setCancelModalData(null);
 
       toast.success(
-        reembolsado
-          ? "Clase cancelada exitosamente. Se ha reembolsado 1 crédito a tu cuenta."
-          : "Clase cancelada exitosamente. Tu cupo ha sido liberado."
+        result.reembolsado
+          ? "Clase cancelada. Se ha reembolsado 1 crédito a tu cuenta."
+          : "Clase cancelada y cupo liberado. Al faltar menos de 2 horas, el crédito no se reembolsa."
       );
-    } catch (err: any) {
+    } catch (err: unknown) {
       console.error("Error al cancelar reserva:", err);
-      toast.error("Hubo un error al cancelar la clase. Intenta nuevamente.");
+      const msg = err instanceof Error ? err.message : "Hubo un error al cancelar la clase. Intenta nuevamente.";
+      toast.error(msg);
     } finally {
       setCancellingId(null);
     }
@@ -155,12 +124,16 @@ export default function MisClasesPage() {
   const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate());
   const endOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 23, 59, 59, 999);
   
-  const pasadas = reservas.filter(r => new Date(r.clase.fecha_hora_fin) < startOfToday).reverse();
+  const esClasePasada = (r: any) =>
+    r.clase?.estado_clase === "finalizada" || new Date(r.clase.fecha_hora_fin) < startOfToday;
+
+  const pasadas = reservas.filter(esClasePasada).reverse();
   const hoy = reservas.filter(r => {
+    if (esClasePasada(r)) return false;
     const start = new Date(r.clase.fecha_hora_inicio);
     return start >= startOfToday && start <= endOfToday;
   });
-  const futuras = reservas.filter(r => new Date(r.clase.fecha_hora_inicio) > endOfToday);
+  const futuras = reservas.filter(r => !esClasePasada(r) && new Date(r.clase.fecha_hora_inicio) > endOfToday);
   
   let displayedReservas: any[] = [];
   if (activeTab === "pasadas") displayedReservas = pasadas;
@@ -226,7 +199,7 @@ export default function MisClasesPage() {
           <div className="flex flex-col">
             <span className="font-label-md text-label-md text-on-surface font-bold">Cancelación Consciente <span className="text-primary">•</span></span>
             <p className="font-body-sm text-[13px] text-on-surface-variant leading-relaxed mt-1">
-              Recuerda: Las cancelaciones se permiten hasta con un mínimo de <strong className="text-on-surface">2 horas de anticipación</strong>. Al cancelar a tiempo, tu crédito se reembolsa automáticamente a tu cuenta.
+              Recuerda: Si cancelas con al menos <strong className="text-on-surface">2 horas de anticipación</strong>, tu crédito se reembolsa automáticamente. Si cancelas con menos de 2 horas de anticipación, se liberará tu cupo pero <strong className="text-on-surface">el crédito no se devolverá</strong>.
             </p>
           </div>
         </section>
@@ -250,6 +223,8 @@ export default function MisClasesPage() {
             
             const isToday = startDate.toDateString() === now.toDateString();
             const isPresente = cls.estado_reserva === "presente";
+            const isClaseFinalizada = cls.clase?.estado_clase === "finalizada" || endDate.getTime() + 5 * 60_000 <= now.getTime();
+            const isAusente = cls.estado_reserva === "ausente" || (!isPresente && isClaseFinalizada);
             
             const days = ["DOMINGO", "LUNES", "MARTES", "MIÉRCOLES", "JUEVES", "VIERNES", "SÁBADO"];
             const months = ["ENE", "FEB", "MAR", "ABR", "MAY", "JUN", "JUL", "AGO", "SEP", "OCT", "NOV", "DIC"];
@@ -284,6 +259,11 @@ export default function MisClasesPage() {
                       <span className="w-1.5 h-1.5 rounded-full bg-emerald-500"></span>
                       Presente
                     </span>
+                  ) : isAusente ? (
+                    <span className="px-2.5 py-1 bg-rose-500/10 text-rose-500 rounded-full font-label-md text-[11px] font-bold border border-rose-500/20 flex items-center gap-1">
+                      <span className="w-1.5 h-1.5 rounded-full bg-rose-500"></span>
+                      Ausente
+                    </span>
                   ) : (
                     <span className="px-2.5 py-1 bg-surface-container rounded-full font-label-md text-[11px] text-on-surface font-medium border border-surface-container-high">
                       Confirmada
@@ -306,7 +286,7 @@ export default function MisClasesPage() {
                 </div>
 
                 {/* Actions */}
-                {(isToday || activeTab === 'futuras') && (
+                {activeTab !== 'pasadas' && !isClaseFinalizada && (isToday || activeTab === 'futuras') && (
                   <div className="flex gap-2.5 p-space-md pt-0">
                     {isPresente ? (
                       <div className="flex-1 h-14 bg-emerald-500/10 border border-emerald-500/20 rounded-xl font-label-lg font-bold flex items-center justify-center gap-2 text-emerald-500">
@@ -316,7 +296,8 @@ export default function MisClasesPage() {
                     ) : (() => {
                       const classStartTime = new Date(cls.clase.fecha_hora_inicio);
                       const hoursDifference = (classStartTime.getTime() - Date.now()) / (1000 * 60 * 60);
-                      const canCancel = hoursDifference >= 2;
+                      const hasStarted = hoursDifference <= 0;
+                      const withRefund = hoursDifference >= 2;
 
                       return (
                         <>
@@ -330,28 +311,35 @@ export default function MisClasesPage() {
 
                           <button 
                             onClick={() => {
-                              if (!canCancel) {
-                                toast.error("No es posible cancelar: faltan menos de 2 horas para el inicio de la clase.");
+                              const currentHoursDiff = (classStartTime.getTime() - Date.now()) / (1000 * 60 * 60);
+                              if (currentHoursDiff <= 0) {
+                                toast.error("La clase ya comenzó, no es posible cancelarla.");
                                 return;
                               }
-                              handleCancelarReserva(cls);
+                              setCancelModalData({ reserva: cls, isLateCancel: currentHoursDiff < 2 });
                             }}
-                            disabled={cancellingId === cls.id_reserva || !canCancel}
-                            title={!canCancel ? "Solo se puede cancelar hasta 2 horas antes de la clase" : "Cancelar reserva y recuperar crédito"}
+                            disabled={cancellingId === cls.id_reserva || hasStarted}
+                            title={
+                              hasStarted
+                                ? "La clase ya comenzó"
+                                : withRefund
+                                  ? "Cancelar reserva y recuperar crédito"
+                                  : "Cancelar reserva (sin devolución de crédito)"
+                            }
                             className={`h-14 px-4 rounded-xl font-label-lg font-bold flex items-center justify-center gap-1.5 transition-all ${
-                              canCancel 
-                                ? "bg-surface-container-high hover:bg-rose-500/10 text-rose-500 dark:text-rose-400 border border-rose-500/20 hover:border-rose-500/40 active:scale-95" 
-                                : "bg-surface-container text-on-surface-variant/40 border border-surface-container cursor-not-allowed"
+                              hasStarted
+                                ? "bg-surface-container text-on-surface-variant/40 border border-surface-container cursor-not-allowed"
+                                : withRefund
+                                  ? "bg-surface-container-high hover:bg-rose-500/10 text-rose-500 dark:text-rose-400 border border-rose-500/20 hover:border-rose-500/40 active:scale-95"
+                                  : "bg-amber-500/10 hover:bg-amber-500/20 text-amber-500 border border-amber-500/30 active:scale-95"
                             }`}
                           >
                             {cancellingId === cls.id_reserva ? (
                               <span className="material-symbols-outlined animate-spin text-[18px]">refresh</span>
                             ) : (
-                              <span className="material-symbols-outlined text-[18px]">
-                                {canCancel ? "close" : "lock_clock"}
-                              </span>
+                              <span className="material-symbols-outlined text-[18px]">close</span>
                             )}
-                            <span>{canCancel ? "Cancelar" : "Bloqueado (<2h)"}</span>
+                            <span>{hasStarted ? "Iniciada" : "Cancelar"}</span>
                           </button>
                         </>
                       );
@@ -363,6 +351,73 @@ export default function MisClasesPage() {
           })}
         </div>
       </div>
+
+      {/* Modal Confirmación de Cancelación */}
+      {cancelModalData && (() => {
+        const { reserva: cancelModalReserva, isLateCancel } = cancelModalData;
+        const isSubmitting = cancellingId === cancelModalReserva.id_reserva;
+
+        return (
+          <div className="fixed inset-0 bg-black/75 backdrop-blur-sm flex items-center justify-center z-50 p-4 animate-in fade-in">
+            <div className="bg-surface-container-lowest p-6 rounded-3xl max-w-sm w-full shadow-2xl border border-surface-container flex flex-col gap-4">
+              <div className="flex items-center gap-3">
+                <div className={`w-11 h-11 rounded-full flex items-center justify-center shrink-0 ${
+                  isLateCancel ? "bg-amber-500/15 text-amber-500" : "bg-rose-500/15 text-rose-500"
+                }`}>
+                  <span className="material-symbols-outlined text-[24px]">
+                    {isLateCancel ? "warning" : "event_busy"}
+                  </span>
+                </div>
+                <div>
+                  <h2 className="font-headline-sm text-lg text-on-surface font-bold">Cancelar reserva</h2>
+                  <p className="font-body-sm text-xs text-secondary font-semibold">
+                    {cancelModalReserva.clase.nombre_clase}
+                  </p>
+                </div>
+              </div>
+
+              {isLateCancel ? (
+                <div className="p-3.5 rounded-2xl bg-amber-500/10 border border-amber-500/30 text-xs text-on-surface leading-relaxed">
+                  <p className="font-bold text-amber-500 mb-1">Faltan menos de 2 horas para la clase</p>
+                  <p className="text-on-surface-variant">
+                    Si cancelas ahora, la reserva se anulará y <strong className="text-on-surface">se liberará el cupo</strong>, pero <strong className="text-on-surface">NO se te devolverá el crédito</strong> por estar fuera del plazo mínimo.
+                  </p>
+                </div>
+              ) : (
+                <p className="font-body-sm text-xs text-on-surface-variant leading-relaxed">
+                  Al cancelar con más de 2 horas de anticipación, se liberará tu cupo y <strong className="text-on-surface">se reembolsará 1 crédito</strong> automáticamente a tu cuenta.
+                </p>
+              )}
+
+              <div className="flex gap-2.5 mt-1">
+                <button
+                  type="button"
+                  disabled={isSubmitting}
+                  onClick={() => setCancelModalData(null)}
+                  className="flex-1 h-12 rounded-xl bg-surface-container-high text-on-surface font-label-md text-xs font-bold hover:bg-surface-container-highest transition-colors disabled:opacity-50"
+                >
+                  Volver
+                </button>
+                <button
+                  type="button"
+                  disabled={isSubmitting}
+                  onClick={() => void handleCancelarReserva(cancelModalReserva)}
+                  className={`flex-1 h-12 rounded-xl font-label-md text-xs font-bold flex items-center justify-center gap-1.5 transition-all disabled:opacity-50 ${
+                    isLateCancel
+                      ? "bg-amber-500 text-black hover:opacity-90"
+                      : "bg-rose-600 text-white hover:opacity-90"
+                  }`}
+                >
+                  {isSubmitting ? (
+                    <span className="material-symbols-outlined animate-spin text-[18px]">refresh</span>
+                  ) : null}
+                  <span>{isLateCancel ? "Cancelar sin reembolso" : "Confirmar cancelación"}</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
 
       {/* Modal Pase de Entrada QR (El alumno muestra su código al profesor) */}
       {selectedReserva && (
